@@ -1,6 +1,6 @@
 ---
 description: "Use when creating or editing Mermaid diagrams for the active Swedeb API runtime."
-applyTo: "**/*.md"
+applyTo: "docs/**/*.md,**/*DIAGRAMS.md"
 ---
 # Mermaid Diagram Style
 

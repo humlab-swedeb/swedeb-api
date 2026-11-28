@@ -73,7 +73,19 @@ run:
 	@uv run uvicorn main:app --reload
 
 .PHONY: lint tidy isort black
-lint: tidy ruff pylint
+lint: tidy ruff pylint check-claude-rules check-instruction-refs
+
+.PHONY: claude-rules check-claude-rules check-instruction-refs
+# Generates .claude/rules/ from .github/instructions/ (applyTo becomes paths). Edit the sources, never the generated files.
+claude-rules:
+	@python3 scripts/dev/sync_claude_rules.py
+
+check-claude-rules:
+	@python3 scripts/dev/sync_claude_rules.py --check
+
+# Links and backticked paths in the AI instruction files must point at files that exist.
+check-instruction-refs:
+	@python3 scripts/ci/check_instruction_references.py
 
 tidy: black isort
 
