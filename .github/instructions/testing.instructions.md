@@ -90,7 +90,6 @@ Those topics belong in development documentation, operations documentation, desi
 
 - `tests/`
 - `pyproject.toml`
-- `pytest.ini`
 - `.github/workflows/`
 - `.github/scripts/`
 - `Makefile`

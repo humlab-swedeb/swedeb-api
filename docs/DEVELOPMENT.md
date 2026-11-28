@@ -83,8 +83,11 @@ Recommended setup:
 git clone https://github.com/humlab-swedeb/swedeb-api.git
 cd swedeb-api
 uv sync --extra dev
+uv run pre-commit install
 uv run uvicorn main:app --reload
 ```
+
+`uv run pre-commit install` is a one-time step. It installs the Git hook that checks the AI instruction files on every commit (see [Code Quality Checks](#code-quality-checks)).
 
 The local API docs are then available at:
 
@@ -220,6 +223,15 @@ What they do:
 - `make ruff`: runs Ruff with `--fix`
 - `make pylint`: runs pylint over the main source folders
 - `make notes`: finds `FIXME`, `XXX`, and `TODO` markers
+
+AI instruction files have two read-only checks. `make lint` runs both after `tidy`, `ruff` and `pylint`; the pre-commit hook runs both on each commit, and the `AI Instructions Check` workflow runs both on every pull request.
+
+```bash
+make check-claude-rules     # .claude/rules/ matches .github/instructions/
+make check-instruction-refs # paths and links in instruction files exist
+```
+
+`.claude/rules/` is generated. After editing `.github/instructions/`, run `make claude-rules` and commit both.
 
 The standard pre-PR baseline is:
 

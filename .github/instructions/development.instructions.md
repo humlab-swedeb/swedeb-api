@@ -100,7 +100,7 @@ Those topics belong in operations documentation, design/architecture documentati
 - `config/`
 - `AGENTS.md`
 - `docs/DESIGN.md`
-- `docs/TESTING.md` TBD
+- `docs/TESTING.md`
 - `docs/OPERATIONS.md`
 
 Verify development claims against current scripts, config, tool definitions, and repository structure before documenting them.
