@@ -42,7 +42,7 @@ FastAPI backend for Swedish parliamentary debates (1867–present, SWERIK projec
 - **Endpoint**: schema in `api_swedeb/schemas/` → service method → dependency (if new) → router → tests in `tests/api_swedeb/api/` with mocked services. Read `.github/instructions/python.instructions.md`.
 - **Speech retrieval**: work in `api_swedeb/core/speech_store.py`, `api_swedeb/core/speech_repository.py` and `api_swedeb/workflows/prebuilt_speech_index/`.
 - **Performance**: profile first. See "CWB and performance" in `.github/instructions/python.instructions.md`.
-- **New files**: Claude Code loads a path rule when it reads a matching file, which may not happen when a task only creates files. Before creating Python code, a test or a document under `docs/`, read the matching file in `.github/instructions/`: `python`, `test-writing`, or the document's own rule listed in `docs/AGENTS.md`.
+- **New files**: Claude Code loads a path rule when it reads a matching file, which may not happen when a task only creates files. Before creating Python code, a test, a script, a workflow or a document under `docs/`, read the matching file in `.github/instructions/`: `python`, `test-writing`, `tooling`, or the document's own rule listed in `docs/AGENTS.md`.
 - **Proposals**: read `.github/instructions/proposal-writing-guide.instructions.md` and use `docs/templates/PROPOSAL_TEMPLATE.md`. Place proposals in `docs/proposals/`.
 - **Phase plan** or **task plan**: use `.github/instructions/phase-plan.instructions.md` or `.github/instructions/task-plan.instructions.md`.
 
@@ -55,4 +55,19 @@ FastAPI backend for Swedish parliamentary debates (1867–present, SWERIK projec
 
 ## Scoped Instructions
 
-`.github/instructions/` is the source for rules about particular files and tasks. VS Code Copilot matches them to files with `applyTo`; in some session types the agent gets only a list and has to read the rule itself. `.claude/rules/` is generated from it for Claude Code (`applyTo` becomes `paths`). Edit only the sources, then run `make claude-rules`. `make check-claude-rules check-instruction-refs` checks the generated files and the paths in instruction files without changing anything; the pre-commit hook (`uv run pre-commit install`) and CI run the same checks. `github-workflow` has no `applyTo` because it applies to a task, not to files, so it is not converted: read it directly before creating an issue or preparing a commit. `writing-style` also applies to PR text and issues, which no file pattern matches: read it directly for those.
+`.github/instructions/` is the source for rules about particular files and tasks. VS Code Copilot matches them to files with `applyTo`; in some session types the agent gets only a list and has to read the rule itself. `.claude/rules/` is generated from it for Claude Code (`applyTo` becomes `paths`). Edit only the sources, then run `make claude-rules`. `make check-claude-rules check-instruction-refs` checks the generated files and the paths in instruction files without changing anything; the pre-commit hook (`make install-hooks`) and CI run the same checks. `github-workflow` has no `applyTo` because it applies to a task, not to files, so it is not converted: read it directly before creating an issue or preparing a commit. `writing-style` also applies to PR text and issues, which no file pattern matches: read it directly for those.
+
+## graphify
+
+graphify-out/ holds a local knowledge graph of the codebase. It is git-ignored. It is a navigation aid: if it conflicts with source or tests, trust the source. graphify is optional; when it is not installed (`command -v graphify` finds nothing), skip this section.
+
+- When graphify-out/graph.json exists and you need to find code or learn how parts of it relate, run `graphify query "<question>"` before your first grep, search or source-file read. Then read raw files only for lines the graph or an earlier read located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts.
+- You do not need the graph when you already know which files to read, for questions about documentation, configuration, CI or AI instruction files, or to search for exact text.
+- Put these two rules in every subagent prompt that explores code.
+- Before your first graph query in a session, check that the graph is usable:
+  - If `graphify hook status` reports a hook as `not installed`, tell the user and suggest `make install-hooks`. Do not install hooks yourself.
+  - If graphify-out/graph.json is missing, or older than the latest commit (compare its modification time with `git log -1 --format=%ct`), run `make update-graphify` first. A stale graph usually means the hooks are missing or a background rebuild failed; mention it to the user.
+- Git hooks rebuild the graph after each commit. Run `make update-graphify` yourself only when you need to query code you changed but have not committed.
+- Run `make semantic-graphify` (LLM calls) only when the user asks.
+- `make status` is a read-only check of graphify, the git hooks, the generated rules and branch promotion; it lists the command for each action needed.
+- For the wiki, the graph report and ambiguous node names, see "graphify" in `.github/instructions/tooling.instructions.md`.

@@ -283,3 +283,5 @@ tmp
 *.bak
 
 node_modules
+# graphify knowledge graph: built locally (git hooks / make targets), never committed
+graphify-out/
