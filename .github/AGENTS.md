@@ -15,6 +15,7 @@ Read the matching file before working in its area.
 | `instructions/coding-practices.instructions.md` | Any code change (loaded for every file) |
 | `instructions/python.instructions.md` | Editing Python in `api_swedeb/` or `main.py` |
 | `instructions/test-writing.instructions.md` | Writing or changing tests under `tests/` |
+| `instructions/tooling.instructions.md` | Editing the Makefile, scripts, hooks or workflows; using graphify |
 
 ### Documentation
 
