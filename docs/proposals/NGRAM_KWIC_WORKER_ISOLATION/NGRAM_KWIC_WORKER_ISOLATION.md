@@ -2,10 +2,11 @@
 
 ## Status
 
-- Proposed feature / change request. The immediate fix (#405) is deployed; the containment work is not started.
+- Proposed feature / change request. The immediate fix (#405) is deployed. A cheaper shard merge (#417) is merged into `dev` but not deployed. The containment work is not started.
 - Scope: production execution, failure handling and resource limits for ticketed N-gram and KWIC jobs, and blocking work in API route handlers
 - Goal: one expensive or stuck N-gram request must not block KWIC, block other API requests, or occupy N-gram capacity indefinitely
 - Evidence: the incidents, the reproduction and the memory analysis are in [Investigation Notes](./NGRAM_KWIC_WORKER_ISOLATION_INVESTIGATION.md).
+- Delivery: [Phase Plan](./NGRAM_KWIC_WORKER_ISOLATION_PHASE_PLAN.md).
 
 ## Summary
 
@@ -24,7 +25,7 @@ Address all four in a short-term containment phase:
 
 - Give N-gram its own queue and worker.
 - Cap its processes.
-- Add task time limits and reserve one message at a time per worker.
+- Fail tasks that stop making progress, and reserve one message at a time per worker.
 - Make a dead pool child fail the ticket instead of hanging it.
 - Reject oversized queries.
 - Run blocking route handlers in the thread pool.
@@ -53,7 +54,7 @@ The fix removes this hang, but not the causes in the Summary. A child killed by 
 
 - Separate queues and workers for KWIC and N-gram tickets.
 - Configurable limits on N-gram child processes and concurrent N-gram tickets.
-- Time limits, reservation settings and pool-failure handling, so a stuck task ends and its ticket is marked as failed.
+- A stall timeout, a hard ceiling, reservation settings and pool-failure handling, so a stuck task ends and its ticket is marked as failed.
 - A server-side size limit on N-gram queries.
 - Running blocking work in API route handlers off the event loop.
 - Diagnostics for the next stuck task.
@@ -65,11 +66,11 @@ The fix removes this hang, but not the causes in the Summary. A child killed by 
 - Redesigning frontend polling or result presentation.
 - Horizontal multi-host scaling.
 - Replacing Celery or Redis.
-- Optimizing N-gram compute (`iterrows()`, aggregate merging). Those changes are useful, but they belong in a separate performance proposal. They do not remove the need for limits.
+- Optimizing N-gram compute, such as the `iterrows()` walk over each concordance. That belongs in a separate performance proposal. The aggregate merge was made cheaper separately, in #417. Neither removes the need for limits.
 
 ## Current Behavior
 
-These facts were verified against the code at commit `28fb750`, plus the pool fix from #405.
+These facts were verified against the code at commit `28fb750`, plus the pool fix from #405. The aggregate merge has since changed in #417; the N-gram process use section describes both.
 
 **Queues and workers**
 
@@ -93,7 +94,8 @@ These facts were verified against the code at commit `28fb750`, plus the pool fi
 
 - There is no hit-count check before an N-gram query runs. `/ngrams/estimate` exists, but only the frontend reads it.
 - For each shard, the code builds a full concordance and walks it with `DataFrame.iterrows()` (`core/n_grams/compute.py`).
-- Each time a shard completes, `_merge_ngrams_aggregate` splits and re-joins the document-ID strings of the whole running aggregate, and the service writes the whole aggregate to feather. The cost grows with shard count times aggregate size.
+- Before #417, each time a shard completed, `_merge_ngrams_aggregate` split, de-duplicated and re-joined the document-ID strings of the whole running aggregate, and the service wrote the whole aggregate to feather. The cost grew with shard count times aggregate size.
+- Since #417 (on `dev`, not deployed), the merge joins on `ngram`, adds counts and concatenates document strings, which is safe because shards cover disjoint year ranges. Documents are sorted and de-duplicated once, in the final result, so final results are unchanged. The partial aggregate is written after the first shard and then at most once per `ngrams.partial_write_interval_seconds` (5). In a synthetic run of 32 shards with 150,000 n-grams each, the merge took 8.8 s instead of 141 s. Each merge and each partial write still costs time in proportion to the aggregate size.
 
 **API process**
 
@@ -163,7 +165,7 @@ sequenceDiagram
         W->>W: Merge into the whole running aggregate
         W->>F: Rewrite the full aggregate (lz4)
     end
-    Note over W,F: Measured for och, n=2, 32 processes:<br/>merge 81 %, write 10 % of 210 s
+    Note over W,F: Before #417, measured for och, n=2, 32 processes:<br/>merge 81 %, write 10 % of 210 s.<br/>Since #417: cheaper merge, write at most every 5 s
     alt A child dies (OOM, CQP crash)
         P--xW: Its shard never returns
         Note over W: imap_unordered waits forever<br/>No time limit is set
@@ -199,7 +201,10 @@ Merged into `dev` in #405 and promoted to `staging` in #410. Deployed to product
 
 **Failure handling**
 
-6. Set a soft and a hard time limit on N-gram and KWIC ticket tasks. When the soft limit is reached, mark the ticket as failed and let the existing error status reach the client. Celery enforces task time limits in its prefork pool. Whether `--pool=solo` enforces them has to be checked; if it does not, enforce a deadline inside the task, for example with a timeout on each shard result.
+6. Fail N-gram and KWIC ticket tasks that stop making progress, not tasks that are slow:
+    - **Stall timeout:** the ticket fails when no shard result arrives within the timeout. Time the parent spends merging and writing does not count. Mark the ticket as failed and let the existing error status reach the client.
+    - **Hard ceiling:** a generous limit on total task time, as a backstop only. Celery enforces its hard time limit in the prefork pool; whether `--pool=solo` does has to be checked, and if not, enforce the ceiling inside the task.
+    - **No soft wall-clock limit.** A large N-gram ticket slows down as it runs but keeps completing shards: on 2026-11-29, `och` took 1079 s and finished. A wall-clock limit would end such legitimate queries.
 7. Replace `multiprocessing.Pool` with `concurrent.futures.ProcessPoolExecutor` for N-gram execution. When a child dies, it raises `BrokenProcessPool` instead of hanging, and the ticket fails right away.
 8. Start pool children with the `spawn` or `forkserver` start method, not by forking a Celery process that already runs threads and has installed signal handlers. Measure the extra startup cost.
 
@@ -251,14 +256,14 @@ More workers let requests run in parallel, but each one costs a full corpus load
 
 ### Optimize N-gram compute first
 
-Faster compute makes long tasks less common but does not bound them. A frequent word can still produce millions of windows. Limits come first, and optimization is a separate proposal.
+Faster compute makes long tasks less common but does not bound them. A frequent word can still produce millions of windows. #417 made merging much cheaper, but a ticket like `och` still holds the N-gram worker for minutes, and a dead child still hangs it. Limits come first, and further optimization is a separate proposal.
 
 ## Risks And Tradeoffs
 
 - A separate worker removes queue blocking, but it shares host CPU and memory. The process cap must leave room for the API and KWIC.
 - A new worker repeats some process and corpus startup cost.
 - The hit limit rejects some queries that succeed today. Its threshold needs real query data, and the error message must tell users how to narrow the query.
-- Time limits end some legitimate long queries. Choose the limits from measured task durations, not guesses.
+- The stall timeout must exceed the longest single-shard run at the chosen shard count, or it ends legitimate queries. The hard ceiling ends any query that runs longer, however steadily it progresses. Tune both from measured durations.
 - `spawn` or `forkserver` adds startup time to each child. Measure it before choosing.
 - Running handlers in the thread pool lets them run at the same time. Shared state they touch, such as the result-store caches, must be safe across threads. CQP access is a known case: `cwb-ccc` caches results in a `shelve` (dbm) file in the corpus `data_dir`, and dbm files do not support concurrent writers. A `Corpus` created without an explicit `data_dir` uses the shared `/tmp/ccc-<version>-<user>` (`core/cwb/utility.py`), so concurrent CQP queries from threads or processes in the API can fail or corrupt the cache. The pool workers already avoid this by giving each child its own temporary `data_dir`.
 - A fair scheduler adds coordination complexity. Concurrent shard completions must not corrupt or lose aggregate updates.
@@ -270,7 +275,7 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 - Test that `ngrams.num_processes` reaches the executor and that a ticket never starts more children than that.
 - Test that a query above the hit limit is rejected at submit time, and that no ticket is left pending.
 - Kill an N-gram child during a run and check that the ticket fails promptly instead of staying pending.
-- Run a task past its soft limit and check that its ticket fails with an error status.
+- Stall a shard past the stall timeout, and run a task past the hard ceiling, and check that each ticket fails with an error status. Check that a slow ticket whose shards keep completing is not stopped.
 - In a worker-backed integration test, keep a long N-gram ticket running and check that a KWIC ticket starts and completes.
 - While a large N-gram page request or word-trends request runs, check that a concurrent KWIC status request returns promptly.
 - Check that partial and final N-gram results are unchanged for queries under the limits.
@@ -282,7 +287,7 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 - `P-AC-1`: KWIC and N-gram ticket tasks are dispatched to separate queues, and each queue is consumed by its own worker.
 - `P-AC-2`: N-gram child processes per ticket and concurrent N-gram tickets are limited by explicit configuration.
 - `P-AC-3`: A running N-gram ticket does not stop a submitted KWIC ticket from starting and completing.
-- `P-AC-4`: An N-gram ticket whose child process dies, or which runs past its time limit, reaches error status within a bounded time and frees its worker.
+- `P-AC-4`: An N-gram ticket whose child process dies, that receives no shard result within the stall timeout, or that runs past the hard ceiling reaches error status within a bounded time and frees its worker.
 - `P-AC-5`: N-gram queries above the configured hit limit are rejected at submit time with a client error.
 - `P-AC-6`: Blocking work in KWIC, N-gram and word-trends handlers does not run on the event loop. A concurrent lightweight request returns promptly while one of them runs.
 - `P-AC-7`: Existing N-gram partial and final result semantics and ticket API contracts stay compatible, apart from the new rejection in `P-AC-5`.
@@ -291,23 +296,24 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 
 ## Planning Handoff
 
-- **Confirmed decisions:** separate KWIC and N-gram queues and workers; cap N-gram child processes; add task time limits and a prefetch of one; fail tickets when the pool breaks instead of hanging; reject oversized queries at submit time; move blocking handlers off the event loop; keep ticket contracts and aggregate semantics. The hang fix is done.
+- **Confirmed decisions:** separate KWIC and N-gram queues and workers; cap N-gram child processes; add a stall timeout and a hard ceiling instead of a soft wall-clock limit, and a prefetch of one; fail tickets when the pool breaks instead of hanging; reject oversized queries at submit time; move blocking handlers off the event loop; keep ticket contracts and aggregate semantics. The hang fix is done.
 - **Rejected for now:** a shared queue with more concurrency; restarts or time limits as the only fix; extra uvicorn workers before the handler fix; compute optimization as a substitute for limits.
 - **Constraints to preserve:** the API and workers share the broker and the ticket-artifact volume; aggregate updates stay correct across shard completions; existing clients need no changes beyond handling the new rejection.
 - **Expected validation:** KWIC completes during a long N-gram run; process bounds hold; killed children and expired limits fail the ticket; N-gram results are unchanged under the limits; event-loop responsiveness under a blocking request.
-- **Open questions:** see Open Questions. Resolve 1–4 before the containment phase is implemented. Resolve 5 after measurement.
+- **Open questions:** see Open Questions. The phase plan resolves 3 and 4 inside the containment phase, and 1 and 2 before the hit limit. Resolve 5 after measurement.
 
 ## Recommended Delivery Order
 
 1. Immediate fix: default signal handling in pool children, and regression tests. Done (#405, deployed 2026-11-29).
-2. Containment: separate queues and workers, prefetch of one, process cap, time limits, `ProcessPoolExecutor`, the handler change and the diagnostics.
+   - Cheaper shard merge and throttled partial writes, outside this proposal's scope. Merged into `dev` (#417), not deployed.
+2. Containment: separate queues and workers, prefetch of one, process cap, stall timeout and hard ceiling, `ProcessPoolExecutor`, the handler change and the diagnostics.
 3. Hit limit at submit time, once the threshold is chosen.
 4. Measure queue wait, task duration, CPU, memory and process counts under representative load.
 5. Decide on the long-term scheduler from those measurements.
 
 ## Open Questions
 
-1. What are the initial values for `ngrams.num_processes`, the soft and hard time limits, and the hit limit? Choose `ngrams.num_processes` from the production capacity above; 8, the same as KWIC, leaves room for the parent's aggregate and the KWIC pool. The time limits and the hit limit need measured task durations, which are not recorded yet.
+1. What is the initial hit limit? It needs real query data. Resolved in the [Phase Plan](./NGRAM_KWIC_WORKER_ISOLATION_PHASE_PLAN.md): `ngrams.num_processes` 8, the same as KWIC; a stall timeout of 10 minutes and a hard ceiling of 2 hours, both tuned after measurement.
 2. How should the hit limit treat phrase queries, given that the DTM estimate counts single tokens only?
 3. Should the start method be `spawn` or `forkserver`, given measured startup cost?
 4. Which handlers, besides the ones named here, do blocking work on the event loop, and is the shared state they touch safe across threads? In particular, does any handler or in-process background task run CQP queries? If so, it needs its own `data_dir` per call, or a lock around the `cwb-ccc` cache, before it can run in the thread pool.
@@ -315,4 +321,4 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 
 ## Final Recommendation
 
-Approve the short-term containment as one change: isolation, process cap, time limits, pool-failure handling, a size limit, moving blocking handlers off the event loop, and diagnostics. The hang fix removed the confirmed cause of the multi-day outages, but a dead child or a long N-gram ticket can still block KWIC. Isolation alone would protect KWIC but still leave N-gram tickets that never finish, and it would not help API requests that wait on the event loop. Decide on fair N-gram scheduling after measuring the contained system.
+Approve the short-term containment as one change: isolation, process cap, a stall timeout with a hard ceiling, pool-failure handling, a size limit, moving blocking handlers off the event loop, and diagnostics. The hang fix removed the confirmed cause of the multi-day outages, but a dead child or a long N-gram ticket can still block KWIC. Isolation alone would protect KWIC but still leave N-gram tickets that never finish, and it would not help API requests that wait on the event loop. Decide on fair N-gram scheduling after measuring the contained system.
