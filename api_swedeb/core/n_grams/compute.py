@@ -42,7 +42,7 @@ def compile_n_grams(
             to_ngrams_dataframe(windows, n=n, key="window")
             .merge(windows[['count', 'documents']], left_on="segment", right_index=True)
             .groupby('ngram')
-            .agg(window_count=('count', sum), documents=('documents', ','.join))
+            .agg(window_count=('count', 'sum'), documents=('documents', ','.join))
         )
         n_grams['documents'] = n_grams.documents.map(lambda x: ','.join(sorted(set(x.split(',')))))  # type: ignore
         # n_grams['documents'] = n_grams.documents.str.split(',').apply(set).apply(sorted).apply(','.join)
