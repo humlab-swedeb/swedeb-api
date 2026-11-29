@@ -24,6 +24,10 @@ Volume=swedeb-kwic-cache:/tmp/swedeb-kwic-cache:rw
 # Queue name must stay aligned with config.yml celery.multiprocessing_queue.
 Exec=celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
 
+# Run an init process as PID 1. Without it Celery is PID 1 and never reaps orphaned
+# processes (for example shells started by CQP in pool children), which pile up as zombies.
+RunInit=true
+
 Environment=SWEDEB_CONFIG_PATH=/app/config/config.yml
 EnvironmentFile=%h/configuration/secrets/.env
 
