@@ -48,19 +48,20 @@ class DownloadMetadata:
     search_text: str | None = None
 
     # Versions and links
-    corpus_version: str = field(default_factory=lambda:  ConfigValue("provenance.corpus_version").resolve())
-    metadata_version: str = field(
-        default_factory=lambda: ConfigValue("metadata.version").resolve()
-    )
+    corpus_version: str = field(default_factory=lambda: ConfigValue("provenance.corpus_version").resolve())
+    metadata_version: str = field(default_factory=lambda: ConfigValue("metadata.version").resolve())
     records_repository_url: str = field(
         default_factory=lambda: ConfigValue("provenance.records_repository_url").resolve()
     )
     persons_repository_url: str = field(
         default_factory=lambda: ConfigValue("provenance.persons_repository_url").resolve()
     )
-    frontend_url: str = field(
-        default_factory=lambda: ConfigValue("provenance.frontend_url").resolve()
-    )
+    frontend_url: str = field(default_factory=lambda: ConfigValue("provenance.frontend_url").resolve())
+
+
+# PersonCodecs.get_mapping raises ValueError when no codec maps the two columns, and
+# KeyError when the codec table or one of its columns is missing.
+_MAPPING_ERRORS: tuple[type[Exception], ...] = (ValueError, KeyError)
 
 
 class DownloadMetadataBuilder:
@@ -150,7 +151,7 @@ class DownloadMetadataBuilder:
                 return "Alla"
 
             return ", ".join(sorted(names))
-        except Exception as e:
+        except _MAPPING_ERRORS as e:
             logger.warning(f"Error resolving speakers: {e}")
             return "Alla"
 
@@ -177,7 +178,7 @@ class DownloadMetadataBuilder:
                 return "Alla"
 
             return ", ".join(sorted(names))
-        except Exception as e:
+        except _MAPPING_ERRORS as e:
             logger.warning(f"Error resolving parties: {e}")
             return "Alla"
 
@@ -204,7 +205,7 @@ class DownloadMetadataBuilder:
                 return "Alla"
 
             return ", ".join(sorted(labels))
-        except Exception as e:
+        except _MAPPING_ERRORS as e:
             logger.warning(f"Error resolving genders: {e}")
             return "Alla"
 
@@ -231,7 +232,7 @@ class DownloadMetadataBuilder:
                 return "Alla"
 
             return ", ".join(sorted(names))
-        except Exception as e:
+        except _MAPPING_ERRORS as e:
             logger.warning(f"Error resolving chambers: {e}")
             return "Alla"
 
@@ -261,7 +262,9 @@ class DownloadMetadataRenderer:
             lines.append(f"Sökord: {metadata.search_text}")
 
         # Versions and links
-        lines.append(f"Data-version: SWERIK-records {metadata.corpus_version}, SWERIK-persons {metadata.metadata_version}")
+        lines.append(
+            f"Data-version: SWERIK-records {metadata.corpus_version}, SWERIK-persons {metadata.metadata_version}"
+        )
         lines.append(f"SWERIK-records: {metadata.records_repository_url}")
         lines.append(f"SWERIK-persons: {metadata.persons_repository_url}")
         lines.append(f"Nedladdat från: {metadata.frontend_url}")
@@ -278,7 +281,8 @@ def build_metadata_text_from_query_meta(
     Shared by all ticket-backed download flows (speech archives, n-gram archives,
     word trend speeches) since they all store query_meta as ``{"search": ..., "filters": {...}}``.
 
-    Returns None if query_meta is empty or metadata generation fails for any reason.
+    Returns None if query_meta is empty or malformed, or if a config value that the
+    metadata text needs is missing. Other errors propagate to the caller.
     """
     try:
         query_meta = query_meta or {}
@@ -309,7 +313,8 @@ def build_metadata_text_from_query_meta(
                     matching = chamber_meta[chamber_meta["chamber_abbrev"] == abbrev]
                     if not matching.empty:
                         chamber_ids.append(matching.iloc[0]["chamber_id"])
-            except Exception as e:
+            except (KeyError, AttributeError) as e:
+                # The chamber table, its chamber_abbrev column, or text values in that column are missing.
                 logger.debug(f"Failed to map chamber abbreviations to IDs: {e}")
 
         metadata = builder.build(
@@ -323,7 +328,8 @@ def build_metadata_text_from_query_meta(
         )
 
         return DownloadMetadataRenderer.render(metadata)
-    except Exception as e:
+    except (ValueError, AttributeError, TypeError) as e:
+        # ValueError: a mandatory provenance or version config value is missing.
+        # AttributeError, TypeError: the stored query_meta does not have the expected shape.
         logger.warning(f"Failed to generate download metadata: {e}")
         return None
-
