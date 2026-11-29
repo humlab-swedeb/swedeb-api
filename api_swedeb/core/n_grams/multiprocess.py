@@ -34,27 +34,82 @@ from .compute import n_grams as _compute_n_grams
 # ---------------------------------------------------------------------------
 
 
-def _merge_ngrams_aggregate(current: pd.DataFrame, new_shard: pd.DataFrame) -> pd.DataFrame:
-    """Merge *new_shard* into *current* by summing counts and unioning document IDs.
+AGGREGATE_COLUMNS: list[str] = ["ngram", "window_count", "documents"]
 
-    Both DataFrames must have columns ``[ngram, window_count, documents]`` where
-    ``documents`` is a comma-separated string of unique speech-ID tokens.
+
+def _empty_aggregate() -> pd.DataFrame:
+    """Return an empty running aggregate indexed by ``ngram``."""
+    return pd.DataFrame(
+        {"window_count": pd.Series(dtype="int64"), "documents": pd.Series(dtype="object")},
+        index=pd.Index([], name="ngram", dtype="object"),
+    )
+
+
+def _index_shard(shard: pd.DataFrame) -> pd.DataFrame:
+    """Index a flat shard result (``[ngram, window_count, documents]``) by ``ngram``.
+
+    Shard results from ``compute.n_grams`` have one row per n-gram. Rows that repeat an
+    n-gram are combined first, so the merge can rely on a unique index.
+    """
+    indexed: pd.DataFrame = shard.set_index("ngram")[["window_count", "documents"]]
+    if not indexed.index.is_unique:
+        indexed = indexed.groupby(level=0, sort=False).agg(
+            window_count=("window_count", "sum"), documents=("documents", ",".join)
+        )
+    return indexed
+
+
+def _merge_ngrams_aggregate(current: pd.DataFrame, new_shard: pd.DataFrame) -> pd.DataFrame:
+    """Merge *new_shard* into *current*: sum ``window_count`` and join ``documents``.
+
+    Both frames are indexed by ``ngram`` (see ``_index_shard``). Shards cover disjoint
+    year ranges and a speech has one date, so a speech ID never occurs in two shards.
+    Document strings are therefore joined with a comma instead of being split,
+    de-duplicated and sorted on every merge. ``_finalize_ngrams_aggregate`` sorts and
+    de-duplicates them once, at the end.
     """
     if current.empty:
-        return new_shard.copy()
+        return new_shard
     if new_shard.empty:
-        return current.copy()
+        return current
 
-    combined = pd.concat([current, new_shard], ignore_index=True)
-    merged = (
-        combined.groupby("ngram")
-        .agg(
-            window_count=("window_count", "sum"),
-            documents=("documents", lambda x: ",".join(sorted(set(",".join(x).split(","))))),
-        )
-        .reset_index()
+    joined: pd.DataFrame = current.join(new_shard, how="outer", lsuffix="_current", rsuffix="_new")
+
+    docs_current: pd.Series = joined["documents_current"]
+    docs_new: pd.Series = joined["documents_new"]
+    documents: pd.Series = docs_current.fillna(docs_new)
+    in_both: pd.Series = docs_current.notna() & docs_new.notna()
+    if in_both.any():
+        documents.loc[in_both] = docs_current[in_both] + "," + docs_new[in_both]
+
+    window_count: pd.Series = (
+        joined["window_count_current"].fillna(0).add(joined["window_count_new"].fillna(0)).astype("int64")
     )
+
+    merged = pd.DataFrame({"window_count": window_count, "documents": documents})
+    if not merged.index.is_monotonic_increasing:
+        merged = merged.sort_index()
     return merged
+
+
+def _finalize_ngrams_aggregate(aggregate: pd.DataFrame) -> pd.DataFrame:
+    """Return the final flat aggregate, sorted by ``ngram``, with sorted unique documents per row.
+
+    The result matches what the earlier per-merge union produced: rows sorted by
+    ``ngram`` and each ``documents`` value as ``",".join(sorted(set(ids)))``. Only rows
+    with more than one document need work.
+    """
+    if not aggregate.index.is_monotonic_increasing:
+        aggregate = aggregate.sort_index()
+
+    documents: pd.Series = aggregate["documents"]
+    if len(documents) > 0:
+        has_many: pd.Series = documents.str.contains(",", regex=False)
+        if has_many.any():
+            documents = documents.copy()
+            documents.loc[has_many] = documents[has_many].map(lambda ids: ",".join(sorted(set(ids.split(",")))))
+
+    return aggregate.assign(documents=documents).reset_index()[AGGREGATE_COLUMNS]
 
 
 # ---------------------------------------------------------------------------
@@ -178,12 +233,12 @@ def execute_ngrams_multiprocess(
         (i, corpus_opts, opts, year_range, n, p_show, mode) for i, year_range in enumerate(year_chunks)
     ]
 
-    aggregate = pd.DataFrame(columns=["ngram", "window_count", "documents"])
+    aggregate: pd.DataFrame = _empty_aggregate()
 
     with create_shard_pool(num_processes) as pool:
         for shard_index, shard_df in pool.imap_unordered(ngrams_worker, worker_args):
-            aggregate = _merge_ngrams_aggregate(aggregate, shard_df)
+            aggregate = _merge_ngrams_aggregate(aggregate, _index_shard(shard_df))
             if on_shard_complete is not None:
-                on_shard_complete(shard_index, aggregate)
+                on_shard_complete(shard_index, aggregate.reset_index()[AGGREGATE_COLUMNS])
 
-    return aggregate
+    return _finalize_ngrams_aggregate(aggregate)
