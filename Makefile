@@ -73,7 +73,80 @@ run:
 	@uv run uvicorn main:app --reload
 
 .PHONY: lint tidy isort black
-lint: tidy ruff pylint
+lint: tidy ruff pylint check-claude-rules check-instruction-refs
+
+.PHONY: claude-rules check-claude-rules check-instruction-refs
+# Generates .claude/rules/ from .github/instructions/ (applyTo becomes paths). Edit the sources, never the generated files.
+claude-rules:
+	@python3 scripts/dev/sync_claude_rules.py
+
+check-claude-rules:
+	@python3 scripts/dev/sync_claude_rules.py --check
+
+# Links and backticked paths in the AI instruction files must point at files that exist.
+check-instruction-refs:
+	@python3 scripts/ci/check_instruction_references.py
+
+################################################################################
+# Git hooks and graphify
+################################################################################
+
+# Installs the pre-commit hook and, when graphify is installed, its git hooks.
+.PHONY: install-hooks
+install-hooks:
+	@uv run pre-commit install
+	@$(MAKE) --no-print-directory install-graphify-hooks
+
+# graphify is a uv tool (~/.local/bin/graphify), installed outside the project .venv.
+.PHONY: install-graphify
+install-graphify:
+	@uv tool install "graphifyy[all]" --force
+	@$(MAKE) --no-print-directory install-graphify-hooks
+	@echo "✓ graphify installed and git hooks set up"
+
+# Installs graphify's post-commit, post-checkout, post-merge and post-rewrite hooks, which
+# rebuild the local knowledge graph in graphify-out/ in the background (code only, no LLM).
+# Skipped with a notice when graphify is not installed. `graphify hook install` also writes a
+# .gitattributes merge driver for graph.json, which only matters when graph.json is committed;
+# graphify-out/ is git-ignored here. So when .gitattributes is untracked and holds nothing but
+# that line, the file and the merge driver's two Git config entries are removed again.
+.PHONY: install-graphify-hooks
+install-graphify-hooks:
+	@if ! command -v graphify >/dev/null 2>&1; then \
+		echo "graphify not found on PATH; skipping graphify git hooks (run make install-graphify)"; \
+		exit 0; \
+	fi; \
+	graphify hook install; \
+	if [ -f .gitattributes ] && ! git ls-files --error-unmatch .gitattributes >/dev/null 2>&1 \
+		&& ! grep -qv 'merge=graphify' .gitattributes; then \
+		rm -f .gitattributes; \
+		git config --unset merge.graphify.name || true; \
+		git config --unset merge.graphify.driver || true; \
+	fi
+
+# Rebuilds the code part of the graph (AST only, no LLM). The git hooks normally do this after
+# each commit, checkout, merge and rebase. GRAPHIFY_VIZ_NODE_LIMIT=0 skips graph.html, which is not used.
+.PHONY: update-graphify
+update-graphify:
+	@GRAPHIFY_VIZ_NODE_LIMIT=0 GRAPHIFY_NO_BACKUP=1 graphify update $(CURDIR) --force
+	@$(MAKE) --no-print-directory graphify-wiki
+
+# Regenerates graphify-out/wiki/ from the current graph (local, no LLM). The git hooks do not run it.
+.PHONY: graphify-wiki
+graphify-wiki:
+	@graphify export wiki
+
+# Rebuilds the graph with the LLM-based results (document extraction, community names) and the wiki.
+# Makes LLM calls. LLM settings come from REPO_SCRIPTS_DEFAULT_* in the environment or .env; options are
+# environment variables, e.g. make semantic-graphify GRAPHIFY_CONCURRENCY=1. See the script header.
+.PHONY: semantic-graphify
+semantic-graphify:
+	@scripts/dev/semantic-graphify.sh
+
+# Read-only, offline check of graphify, the git hooks, the generated rules and branch promotion.
+.PHONY: status
+status:
+	@scripts/dev/status.sh
 
 tidy: black isort
 

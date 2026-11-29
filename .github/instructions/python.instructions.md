@@ -1,76 +1,43 @@
 ---
-description: "Use for Python, FastAPI, service, mapper, config, cache, and test work in swedeb-api."
+description: "Use for Python, FastAPI, service, mapper, config, CWB and data-loading work in api_swedeb."
 name: "Python Backend"
+applyTo: "api_swedeb/**/*.py,main.py"
 ---
 # Python Backend
 
-## Trust first
-
-- Start with `docs/DESIGN.md`, `docs/OPERATIONS.md`, and `docs/DEVELOPMENT.md`.
-- Treat `docs/change_requests/` as the home for all design proposals and migration context; it is not authoritative runtime behavior unless the user is explicitly working on proposal work.
-- Ignore `docs/archive/` for implementation decisions.
-
-## Architecture rules
-
-- Keep routes thin: routers inject services, call one service method, then apply a mapper.
-- Keep business logic in services or core modules, not in routers, schemas, or mappers.
-- Keep mappers pure: DataFrame or domain result in, API schema out.
-- Keep shared query parameter handling in `api_swedeb/api/utils/common_params.py`; do not add pass-through util wrappers.
-- Use `api_swedeb/legacy/` only for explicit legacy-runtime tasks.
-- Do not add new production logic to compatibility shims such as `api_swedeb/core/speech_text.py`.
+Shared architecture and configuration rules are in the root `AGENTS.md`. This file adds where code goes and how the data paths work. Test rules are in `test-writing.instructions.md`.
 
 ## Where changes belong
 
-- Endpoints: `api_swedeb/api/v1/endpoints/tool_router.py` and `metadata_router.py`
-- Dependencies and singleton wiring: `api_swedeb/api/dependencies.py`
-- Services: `api_swedeb/api/services/`
-- Mappers: `api_swedeb/mappers/`
-- API schemas: `api_swedeb/schemas/`
-- Core CWB and corpus logic: `api_swedeb/core/`
-- Active shared loaders: `api_swedeb/core/load.py`
-- Legacy fallback runtime: `api_swedeb/legacy/`
-
-## Configuration rules
-
-- Initialize config with `get_config_store().configure_context(source='config/config.yml')`.
-- Resolve settings with `ConfigValue("...").resolve()`.
-- In tests, patch `api_swedeb.core.configuration.inject.get_config_store` instead of relying on the module-level alias.
-- When adding config keys, update both `config/config.yml` and `tests/config.yml`.
+| Change | Location |
+|---|---|
+| Route | A router in `api_swedeb/api/v1/endpoints/`. Tool routes go in the matching `kwic_router.py`, `word_trends_router.py`, `ngrams_router.py` or `speeches_router.py`, which `tool_router.py` includes. |
+| Shared query parameters | `api_swedeb/api/params.py` |
+| Service | `api_swedeb/api/services/` |
+| Service wiring | `AppContainer` in `api_swedeb/api/container.py` and a `get_*_service` function in `api_swedeb/api/dependencies.py` |
+| Mapper | `api_swedeb/mappers/` |
+| API schema | `api_swedeb/schemas/` |
+| CWB query building | `api_swedeb/core/cwb/compiler.py` |
+| Speech index and DTM loading | `api_swedeb/core/load.py` |
+| Speech retrieval | `api_swedeb/core/speech_store.py`, `api_swedeb/core/speech_repository.py` |
+| Ticketed (Celery) work | `api_swedeb/celery_tasks.py` and the `*_ticket_service.py` services |
+| Offline corpus build | `api_swedeb/workflows/prebuilt_speech_index/` |
 
 ## Service and API patterns
 
-- Prefer direct `Depends(get_*_service)` injection.
-- Reuse existing singleton dependency functions before adding new ones.
-- If a new endpoint needs a new service, also add a dependency factory in `api_swedeb/api/dependencies.py`.
 - Keep response models explicit and typed.
-- Raise `HTTPException` for user-facing API errors.
+- Keep `/docs` and `/redoc` accurate: update schemas in `api_swedeb/schemas/` in the same change as the endpoint.
+- A new endpoint follows this order: schema → service method → container entry and dependency (if new) → router → tests.
 
-## CWB and performance rules
+## Data loading
 
-- Route CWB query construction through the existing compiler and helpers; do not hand-roll parallel query logic in routers.
-- Respect the existing KWIC multiprocessing model and its isolated `ccc.Corpus` worker behavior.
-- Prefer Feather/Arrow for local columnar artifacts and large DataFrame persistence.
-- Be cautious with memory growth around KWIC and speech indexes; avoid retaining large intermediate DataFrames longer than necessary.
+- `load.py::load_speech_index` reads the feather cache and falls back to CSV.gz when `is_invalidated(source, target)` says the cache is out of date. Keep that check when changing load paths.
+- Document-term matrices use `api_swedeb.core.dtm.VectorizedCorpus` with its token2id vocabulary.
+- Prefer feather or Arrow files for large DataFrames.
 
-## Testing and validation
+## CWB and performance
 
-- Use `uv run pytest tests/` for broad validation.
-- Prefer targeted tests for the changed area first, then broader tests if you cross service or API boundaries.
-- Add or update tests under `tests/api_swedeb/` for active runtime behavior.
-- Keep legacy-only coverage under `tests/legacy/`.
-- When changing config-dependent code, ensure test fixtures configure the store before objects that resolve config are created.
-
-## Common changes
-
-- New endpoint: schema → service method → dependency (if needed) → router → tests.
-- Config change: config files → `ConfigValue` usage → tests.
-- Performance change: profile first, then change query or load path, then re-test.
-- Proposal/doc change: follow `.github/instructions/proposal-writing-guide.instructions.md` and `docs/templates/PROPOSAL_TEMPLATE.md`.
-
-## Commands
-
-- `uv run uvicorn main:app --reload`
-- `uv run pytest tests/`
-- `make tidy`
-- `make coverage`
-- `make profile-kwic-pyinstrument`
+- Respect the KWIC multiprocessing model: each worker opens its own `ccc.Corpus`.
+- Keep temporary `ccc` folders (`/tmp/ccc-*`) separate per process and per test.
+- Watch memory around KWIC and the speech index. Do not keep large intermediate DataFrames longer than needed. `load.py::_memory_usage()` and `api_swedeb/api/services/diagnostics.py` measure memory.
+- Performance work: profile first (`make profile-kwic-pyinstrument`, output in `tests/output/`), then change the query or load path, then re-test.

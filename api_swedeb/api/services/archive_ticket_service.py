@@ -292,4 +292,3 @@ class ArchiveTicketService:
         """
         metadata_service = MetadataService(search_service.loader)
         return build_metadata_text_from_query_meta(source_ticket.query_meta, metadata_service)
-

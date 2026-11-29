@@ -63,6 +63,7 @@ Treat `docs/archive/` as historical reference only, not as the source of truth f
 - `uv`
 - access to local corpus and metadata assets if you want to run the app against non-test data
 - Docker or Podman only if you are working on container-related development tasks
+- optional: graphify, a local code graph that AI coding agents query (`make install-graphify`, installed as a uv tool outside the project `.venv`)
 
 Helpful references:
 
@@ -83,8 +84,13 @@ Recommended setup:
 git clone https://github.com/humlab-swedeb/swedeb-api.git
 cd swedeb-api
 uv sync --extra dev
+make install-hooks
 uv run uvicorn main:app --reload
 ```
+
+`make install-hooks` is a one-time step. It installs the pre-commit hook that checks the AI instruction files on every commit (see [Code Quality Checks](#code-quality-checks)). When graphify is installed, it also installs graphify's Git hooks, which rebuild the local code graph in `graphify-out/` after each commit, checkout, merge and rebase. `make update-graphify` rebuilds the graph by hand.
+
+`make semantic-graphify` adds Markdown documents and community names to the graph. It calls an OpenAI-compatible LLM server, set with `REPO_SCRIPTS_DEFAULT_PROVIDER_TYPE`, `REPO_SCRIPTS_DEFAULT_PROVIDER_BASE_URL`, `REPO_SCRIPTS_DEFAULT_MODEL` and `REPO_SCRIPTS_DEFAULT_PROVIDER_KEY` in the environment or in the git-ignored `.env`; the script header lists its options. `make status` is a read-only check of the graph, the Git hooks, the generated rules and branch promotion, and prints the command for each action needed.
 
 The local API docs are then available at:
 
@@ -220,6 +226,15 @@ What they do:
 - `make ruff`: runs Ruff with `--fix`
 - `make pylint`: runs pylint over the main source folders
 - `make notes`: finds `FIXME`, `XXX`, and `TODO` markers
+
+AI instruction files have two read-only checks. `make lint` runs both after `tidy`, `ruff` and `pylint`; the pre-commit hook runs both on each commit, and the `AI Instructions Check` workflow runs both on every pull request.
+
+```bash
+make check-claude-rules     # .claude/rules/ matches .github/instructions/
+make check-instruction-refs # paths and links in instruction files exist
+```
+
+`.claude/rules/` is generated. After editing `.github/instructions/`, run `make claude-rules` and commit both.
 
 The standard pre-PR baseline is:
 

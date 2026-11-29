@@ -1,0 +1,17 @@
+# Checks for the AI instruction files. Install with `pre-commit install`.
+repos:
+  - repo: local
+    hooks:
+      - id: claude-rules-up-to-date
+        name: Check .claude/rules matches .github/instructions
+        entry: python3 scripts/dev/sync_claude_rules.py --check
+        language: system
+        pass_filenames: false
+        files: ^(\.github/instructions/|\.claude/rules/|scripts/dev/sync_claude_rules\.py$)
+      - id: instruction-references
+        name: Check links and paths in AI instruction files
+        entry: python3 scripts/ci/check_instruction_references.py
+        language: system
+        pass_filenames: false
+        # Renaming or deleting any file can break a reference, so run on every commit.
+        always_run: true
