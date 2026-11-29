@@ -237,6 +237,32 @@ class TestSubmitNgramsQuery:
         bt.add_task.assert_called_once()
         assert bt.add_task.call_args[0][0] == ticket_svc.execute_ticket
 
+    def test_sends_celery_task_to_ngrams_queue_when_enabled(self):
+        ticket_svc = MagicMock(spec=NGramsTicketService)
+        ticket_svc.submit_query.return_value = MagicMock(ticket_id="t-4", status="pending", expires_at=None)
+        bt = MagicMock(spec=BackgroundTasks)
+
+        with (
+            patch("api_swedeb.api.v1.endpoints.ngrams_router.ConfigValue.resolve", return_value=True),
+            patch("api_swedeb.celery_app.celery_app.send_task") as send_task,
+        ):
+            submit_ngrams_query(
+                request=_SAMPLE_REQUEST,
+                background_tasks=bt,
+                ngrams_service=_make_ngrams_service_mock(),
+                ngrams_ticket_service=ticket_svc,
+                result_store=MagicMock(cleanup_interval_seconds=60),
+                cwb_opts=self._MOCK_CWB_OPTS,
+            )
+
+        bt.add_task.assert_not_called()
+        send_task.assert_called_once_with(
+            "api_swedeb.execute_ngrams_ticket",
+            args=["t-4", _SAMPLE_REQUEST.model_dump(mode="json"), self._MOCK_CWB_OPTS],
+            task_id="t-4",
+            queue="ngrams",
+        )
+
     def test_rolls_back_ticket_when_celery_dispatch_fails(self):
         ticket_svc = MagicMock(spec=NGramsTicketService)
         ticket_svc.submit_query.return_value = MagicMock(ticket_id="t-3", status="pending", expires_at=None)

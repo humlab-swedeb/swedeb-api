@@ -13,15 +13,15 @@
 #   make deploy EXPECT_COMMIT=<sha>     quadlet-diff, backup, deploy-image, check-idle, restart, verify
 #   make rollback                       go back to the image saved by backup
 # The steps can also be run one at a time:
-#   1. make check-idle     fails while the multiprocessing worker runs or has queued a ticket
+#   1. make check-idle     fails while a pool worker (KWIC or N-gram) runs or has queued a ticket
 #   2. make backup         tags the running image as $(ROLLBACK_TAG) and pre-<timestamp>
 #   3. make fetch          downloads build-image, Dockerfile, this Makefile and the capture script
 #   4. make deploy-info    shows the commits that will be built (checks EXPECT_COMMIT when set)
 #      make deploy-image   builds $(DEPLOY_IMAGE):$(DEPLOY_TAG)
 #   5. make quadlet-diff   compares the installed quadlets with the ones on $(SOURCE_REF), ignoring
-#                          comments and blank lines
-#   6. make restart        restarts the API and both workers (not Redis)
-#   7. make verify         checks containers, image, API and the worker's init process
+#                          comments and blank lines; a missing quadlet must be installed first
+#   6. make restart        restarts the API and the workers (not Redis)
+#   7. make verify         checks containers, image, API and the pool workers' init process
 
 SHELL := /bin/bash
 
@@ -41,19 +41,24 @@ SOURCE_REF ?= staging
 RAW_URL = https://raw.githubusercontent.com/humlab-swedeb/swedeb-api/$(SOURCE_REF)
 
 QUADLET_DIR ?= $(HOME)/.config/containers/systemd
-QUADLETS ?= swedeb-app.container swedeb-app.network celery-worker.container multiprocessing-worker.container redis.container
-SERVICES ?= swedeb-app.service celery-worker.service multiprocessing-worker.service
+QUADLETS ?= swedeb-app.container swedeb-app.network celery-worker.container multiprocessing-worker.container \
+	ngrams-worker.container redis.container
+SERVICES ?= swedeb-app.service celery-worker.service multiprocessing-worker.service ngrams-worker.service
 
 API_CONTAINER ?= swedeb-api
 CELERY_CONTAINER ?= swedeb-celery-worker
-WORKER_CONTAINER ?= swedeb-multiprocessing-worker
 REDIS_CONTAINER ?= swedeb-redis
-CONTAINERS = $(API_CONTAINER) $(CELERY_CONTAINER) $(WORKER_CONTAINER) $(REDIS_CONTAINER)
-QUEUES ?= multiprocessing celery
+# The solo workers that run KWIC and N-gram tickets with their own process pools, as
+# queue:container:systemd-unit. A restart kills the ticket such a worker runs.
+POOL_WORKERS ?= multiprocessing:swedeb-multiprocessing-worker:multiprocessing-worker.service \
+	ngrams:swedeb-ngrams-worker:ngrams-worker.service
+POOL_CONTAINERS = $(foreach w,$(POOL_WORKERS),$(word 2,$(subst :, ,$(w))))
+CONTAINERS = $(API_CONTAINER) $(CELERY_CONTAINER) $(POOL_CONTAINERS) $(REDIS_CONTAINER)
+QUEUES ?= ngrams multiprocessing celery
 API_URL ?= http://127.0.0.1:8198
 
-# The idle multiprocessing worker has two processes: catatonit (PID 1) and the Celery worker.
-# A KWIC or N-gram ticket adds pool children.
+# An idle pool worker has two processes: catatonit (PID 1) and the Celery worker.
+# A ticket adds pool children.
 IDLE_WORKER_PROCESSES = 2
 
 .PHONY: image
@@ -75,26 +80,45 @@ status:
 	done
 	@printf '%-16s %s\n' "unacked" "$$(podman exec $(REDIS_CONTAINER) redis-cli HLEN unacked)"
 	@echo
-	@echo "== Multiprocessing worker processes"
-	@podman top $(WORKER_CONTAINER) pid ppid rss etime state args
-	@n=$$(podman top $(WORKER_CONTAINER) pid | tail -n +2 | grep -c .); \
-	if [ "$$n" -gt $(IDLE_WORKER_PROCESSES) ]; then echo "-> busy ($$n processes)"; else echo "-> idle"; fi
-	@echo
+	@for w in $(POOL_WORKERS); do \
+		IFS=: read -r q c u <<< "$$w"; \
+		echo "== $$c processes"; \
+		podman top $$c pid ppid rss etime state args || continue; \
+		n=$$(podman top $$c pid | tail -n +2 | grep -c .); \
+		if [ "$$n" -gt $(IDLE_WORKER_PROCESSES) ]; then echo "-> busy ($$n processes)"; else echo "-> idle"; fi; \
+		echo; \
+	done
 	@echo "== Memory and CPU"
 	@podman stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}' $(CONTAINERS)
 	@echo
-	@echo "== Recent tasks on the multiprocessing worker (last hour)"
-	@journalctl --user -u multiprocessing-worker.service --since -1h --no-pager -o cat \
-		| grep -E 'Task .*(received|succeeded|failed|raised)' | tail -n 10 | grep . || echo "(none)"
+	@for w in $(POOL_WORKERS); do \
+		IFS=: read -r q c u <<< "$$w"; \
+		echo; \
+		echo "== Recent tasks on $$c (last hour)"; \
+		journalctl --user -u $$u --since -1h --no-pager -o cat \
+			| grep -E 'Task .*(received|succeeded|failed|raised)' | tail -n 10 | grep . || echo "(none)"; \
+	done
 
 .PHONY: check-idle
 check-idle:
-	@queued=$$(podman exec $(REDIS_CONTAINER) redis-cli LLEN multiprocessing); \
-	n=$$(podman top $(WORKER_CONTAINER) pid | tail -n +2 | grep -c .); \
-	echo "multiprocessing queue: $$queued, worker processes: $$n"; \
-	if [ "$$queued" != 0 ] || [ "$$n" -gt $(IDLE_WORKER_PROCESSES) ]; then \
-		podman top $(WORKER_CONTAINER) pid ppid etime args; \
-		echo "check-idle: the multiprocessing worker is busy; a restart would kill its ticket" >&2; \
+	@busy=0; \
+	for w in $(POOL_WORKERS); do \
+		IFS=: read -r q c u <<< "$$w"; \
+		queued=$$(podman exec $(REDIS_CONTAINER) redis-cli LLEN $$q); \
+		if ! podman container exists $$c; then \
+			echo "$$q queue: $$queued, $$c: not running"; \
+			[ "$$queued" = 0 ] || busy=1; \
+			continue; \
+		fi; \
+		n=$$(podman top $$c pid | tail -n +2 | grep -c .); \
+		echo "$$q queue: $$queued, $$c processes: $$n"; \
+		if [ "$$queued" != 0 ] || [ "$$n" -gt $(IDLE_WORKER_PROCESSES) ]; then \
+			podman top $$c pid ppid etime args; \
+			busy=1; \
+		fi; \
+	done; \
+	if [ $$busy != 0 ]; then \
+		echo "check-idle: a pool worker is busy or has queued tickets; a restart would kill its ticket" >&2; \
 		exit 1; \
 	fi; \
 	echo "idle"
@@ -130,6 +154,11 @@ deploy-image: deploy-info
 quadlet-diff:
 	@status=0; \
 	for f in $(QUADLETS); do \
+		if [ ! -f "$(QUADLET_DIR)/$$f" ]; then \
+			echo "missing: $$f (install it: curl -fsSL -o $(QUADLET_DIR)/$$f $(RAW_URL)/docker/quadlets/$$f)"; \
+			status=1; \
+			continue; \
+		fi; \
 		if diff -u -B -I '^[[:space:]]*#' --label "$(SOURCE_REF)/$$f" --label "$(QUADLET_DIR)/$$f" \
 			<(curl -fsSL "$(RAW_URL)/docker/quadlets/$$f") "$(QUADLET_DIR)/$$f"; then \
 			echo "same: $$f"; \
@@ -151,7 +180,7 @@ verify:
 	@podman ps --filter 'name=^swedeb-' --format '{{.Names}}\t{{.Status}}\t{{.ImageID}}'
 	@echo "$(DEPLOY_IMAGE):$(DEPLOY_TAG) = $$(podman image inspect $(DEPLOY_IMAGE):$(DEPLOY_TAG) --format '{{.Id}}')"
 	@want=$$(podman image inspect $(DEPLOY_IMAGE):$(DEPLOY_TAG) --format '{{.Id}}'); \
-	for c in $(API_CONTAINER) $(CELERY_CONTAINER) $(WORKER_CONTAINER); do \
+	for c in $(API_CONTAINER) $(CELERY_CONTAINER) $(POOL_CONTAINERS); do \
 		got=$$(podman inspect $$c --format '{{.Image}}'); \
 		[ "$$got" = "$$want" ] || { echo "verify: $$c does not run $(DEPLOY_IMAGE):$(DEPLOY_TAG)" >&2; exit 1; }; \
 	done
@@ -160,11 +189,17 @@ verify:
 		sleep 2; \
 	done; \
 	echo "verify: $(API_URL) did not answer within 60 s" >&2; exit 1
-	@podman top $(WORKER_CONTAINER) pid args | sed -n 2p | grep -qE '^ *1 .*(podman-init|catatonit)' \
-		&& echo "multiprocessing worker: init (catatonit) is PID 1" \
-		|| { echo "verify: the multiprocessing worker has no init process (RunInit=true missing?)" >&2; exit 1; }
-	@journalctl --user -u multiprocessing-worker.service -n 30 --no-pager -o cat | grep -m1 ' ready\.' \
-		|| echo "verify: the multiprocessing worker has not logged 'ready' yet; check again with make status" >&2
+	@for w in $(POOL_WORKERS); do \
+		IFS=: read -r q c u <<< "$$w"; \
+		podman top $$c pid args | sed -n 2p | grep -qE '^ *1 .*(podman-init|catatonit)' \
+			&& echo "$$c: init (catatonit) is PID 1" \
+			|| { echo "verify: $$c has no init process (RunInit=true missing?)" >&2; exit 1; }; \
+	done
+	@for w in $(POOL_WORKERS); do \
+		IFS=: read -r q c u <<< "$$w"; \
+		journalctl --user -u $$u -n 30 --no-pager -o cat | grep -m1 ' ready\.' \
+			|| echo "verify: $$c has not logged 'ready' yet; check again with make status" >&2; \
+	done
 
 .PHONY: deploy
 deploy:

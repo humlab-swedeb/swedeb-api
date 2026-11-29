@@ -38,7 +38,7 @@ from api_swedeb.api.v1.endpoints._router_common import (
     _dispatch_celery_ticket,
     _pending_retry_headers,
 )
-from api_swedeb.celery_app import get_multiprocessing_queue_name
+from api_swedeb.celery_app import get_ngrams_queue_name
 from api_swedeb.core.configuration import ConfigValue
 from api_swedeb.schemas.bulk_archive_schema import ArchivePrepareResponse, BulkArchiveFormat
 from api_swedeb.schemas.ngrams_schema import (
@@ -103,7 +103,7 @@ def submit_ngrams_query(
             task_name="api_swedeb.execute_ngrams_ticket",
             task_args=[accepted.ticket_id, request.model_dump(mode="json"), cwb_opts],
             task_id=accepted.ticket_id,
-            queue=get_multiprocessing_queue_name(),
+            queue=get_ngrams_queue_name(),
         )
     else:
         background_tasks.add_task(
