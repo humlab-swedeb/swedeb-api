@@ -89,6 +89,7 @@ celery:
   result_expires: 3600
   default_queue: celery
   multiprocessing_queue: multiprocessing
+  ngrams_queue: ngrams
 
 development:
   celery_enabled: true

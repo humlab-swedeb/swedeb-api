@@ -21,25 +21,34 @@ from api_swedeb.api.services.speeches_ticket_service import (
 from api_swedeb.api.services.word_trend_speeches_ticket_service import (
     execute_word_trend_speeches_ticket_task as _execute_wt_speeches_ticket_task,
 )
-from api_swedeb.celery_app import celery_app, configure_celery
+from api_swedeb.celery_app import (
+    celery_app,
+    configure_celery,
+    get_multiprocessing_queue_name,
+    get_ngrams_queue_name,
+)
 
 # pylint: disable=import-outside-toplevel
 
 
-def _is_kwic_only_worker() -> bool:
-    """Return True when this worker process serves only the multiprocessing (KWIC) queue.
+def _worker_queues() -> set[str]:
+    """Return the queue names given to this worker with ``--queues`` (or ``-Q``) on its command line.
 
-    Parses ``--queues`` from sys.argv so no extra env var injection is needed.
-    The multiprocessing-worker container is launched with ``--queues=multiprocessing``
-    while the main celery-worker uses ``--queues=celery``.
+    Parses sys.argv, so no extra environment variable is needed. Accepts ``--queues=a,b``,
+    ``--queues a,b``, ``-Q a,b`` and ``-Qa,b``. Returns an empty set when the option is absent.
     """
     import sys  # pylint: disable=import-outside-toplevel
 
-    argv = " ".join(sys.argv)
-    # Look for --queues=multiprocessing or --queues multiprocessing
-    if "--queues=multiprocessing" in argv or "--queues multiprocessing" in argv:
-        return True
-    return False
+    names: list[str] = []
+    args = sys.argv[1:]
+    for index, arg in enumerate(args):
+        if arg.startswith("--queues="):
+            names.append(arg.split("=", 1)[1])
+        elif arg in ("--queues", "-Q") and index + 1 < len(args):
+            names.append(args[index + 1])
+        elif arg.startswith("-Q") and len(arg) > 2:
+            names.append(arg[2:])
+    return {name.strip() for value in names for name in value.split(",") if name.strip()}
 
 
 @worker_init.connect
@@ -49,10 +58,10 @@ def _on_worker_init(**_kwargs):
     After config is ready, eagerly preload the shared CorpusLoader so that
     expensive resources are fully initialised before the first task arrives.
 
-    The KWIC multiprocessing worker only needs ``prebuilt_speech_index``, so it
-    calls ``preload_kwic()`` instead of the full ``preload()``.  This saves ~18 s
-    of cold-start time (vectorized_corpus + SpeechStore) that would be wasted in a
-    worker that never uses those resources.
+    The KWIC-only (multiprocessing queue) worker only needs ``prebuilt_speech_index``, so it
+    warms just that.  This saves ~18 s of cold-start time (vectorized_corpus + SpeechStore)
+    that would be wasted in a worker that never uses those resources.  The N-gram-only
+    worker loads nothing.  Any other worker runs the full ``preload()``.
     """
     from api_swedeb.api.services.corpus_loader import get_worker_corpus_loader  # type: ignore[import]
     from api_swedeb.core.configuration import get_config_store  # type: ignore[import]
@@ -61,7 +70,12 @@ def _on_worker_init(**_kwargs):
     config_source = os.environ.get("SWEDEB_CONFIG_PATH", "config/config.yml")
     get_config_store().configure_context(source=config_source)
     configure_celery()
-    if _is_kwic_only_worker():
+    queues = _worker_queues()
+    if queues == {get_ngrams_queue_name()}:
+        # The N-gram path reads the CWB corpus and the result store directly and uses no
+        # CorpusLoader, so an N-gram-only worker loads nothing up front.
+        return
+    if queues == {get_multiprocessing_queue_name()}:
         loader = get_worker_corpus_loader(speech_index_columns=tuple(KWIC_SPEECH_INDEX_COLUMNS))
         # Eagerly warm the slim speech index before the first task arrives.
         # Skipping vectorized_corpus and repository saves ~18 s of cold-start time.
