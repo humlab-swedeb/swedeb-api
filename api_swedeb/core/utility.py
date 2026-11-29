@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 import warnings
 from functools import wraps
@@ -97,18 +98,25 @@ L = TypeVar("L")
 
 
 class Lazy(Generic[L]):
-    """Implements Lazy evaluation of a value."""
+    """Implements Lazy evaluation of a value.
+
+    The factory runs at most once, also when several threads read ``value`` at the same
+    time (route handlers declared with ``def`` run in FastAPI's thread pool).
+    """
 
     def __init__(self, factory: Callable[[], L]) -> None:
         self._factory: Callable[[], L] = factory
         self._is_initialized: bool = False
         self._value: L | None = None
+        self._lock: threading.Lock = threading.Lock()
 
     @property
     def value(self) -> L:
         if not self._is_initialized:
-            self._value = self._factory()
-            self._is_initialized = True
+            with self._lock:
+                if not self._is_initialized:
+                    self._value = self._factory()
+                    self._is_initialized = True
         assert self._value is not None
         return self._value
 

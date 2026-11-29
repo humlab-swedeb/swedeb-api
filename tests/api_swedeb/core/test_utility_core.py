@@ -1,6 +1,8 @@
 """Unit tests for api_swedeb.core.utility module."""
 
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -66,6 +68,22 @@ class TestLazy:
         _ = lazy.value
         _ = lazy.value
         assert call_count["count"] == 1
+
+    def test_lazy_factory_called_once_when_threads_read_value_concurrently(self):
+        """Concurrent first reads run the factory once and all get the same object."""
+        call_count = {"count": 0}
+
+        def factory():
+            call_count["count"] += 1
+            time.sleep(0.2)
+            return object()
+
+        lazy = Lazy(factory)
+        with ThreadPoolExecutor(max_workers=8) as executor:
+            values = list(executor.map(lambda _: lazy.value, range(8)))
+
+        assert call_count["count"] == 1
+        assert all(value is values[0] for value in values)
 
 
 class TestLazyProperty:

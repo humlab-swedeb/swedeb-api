@@ -128,7 +128,7 @@ async def get_kwic_ticket_status(
 
 
 @router.get("/kwic/results/{ticket_id}", response_model=KWICPageResult | KWICTicketStatus)
-async def get_kwic_ticket_results(
+def get_kwic_ticket_results(
     ticket_id: str,
     page: int = Query(1, description="1-based page number"),
     page_size: int = Query(DEFAULT_PAGE_SIZE, description="Number of rows to return"),
