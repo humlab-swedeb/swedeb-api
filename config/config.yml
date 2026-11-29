@@ -79,6 +79,9 @@ kwic:
   cut_off: 500000               # Maximum concordance hits fetched from CWB per query
   download_wait_timeout_s: 300  # Seconds to wait for READY before download endpoint returns 503
 
+ngrams:
+  partial_write_interval_seconds: 5  # Minimum seconds between partial-aggregate writes; the final result is always written
+
 celery:
   broker_url: redis://redis:6379/0
   result_backend: redis://redis:6379/0
