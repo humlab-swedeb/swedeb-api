@@ -25,6 +25,7 @@ import pandas as pd
 from api_swedeb.core.configuration.inject import ConfigValue
 from api_swedeb.core.cwb.utility import CorpusCreateOpts
 from api_swedeb.core.kwic.utility import create_year_chunks, extract_year_range, inject_year_filter
+from api_swedeb.core.process_pool import create_shard_pool
 
 from .compute import n_grams as _compute_n_grams
 
@@ -179,7 +180,7 @@ def execute_ngrams_multiprocess(
 
     aggregate = pd.DataFrame(columns=["ngram", "window_count", "documents"])
 
-    with mp.Pool(processes=num_processes) as pool:
+    with create_shard_pool(num_processes) as pool:
         for shard_index, shard_df in pool.imap_unordered(ngrams_worker, worker_args):
             aggregate = _merge_ngrams_aggregate(aggregate, shard_df)
             if on_shard_complete is not None:

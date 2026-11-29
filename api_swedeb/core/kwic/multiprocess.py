@@ -12,6 +12,7 @@ import pandas as pd
 
 from api_swedeb.core.configuration.inject import ConfigValue
 from api_swedeb.core.cwb.utility import CorpusCreateOpts
+from api_swedeb.core.process_pool import create_shard_pool
 
 from .singleprocess import execute_kwic_singleprocess
 from .utility import create_year_chunks, empty_kwic, extract_year_range, inject_year_filter
@@ -142,7 +143,7 @@ def execute_kwic_multiprocess(
 
     # Run queries in parallel, collecting results as they complete
     results: dict[int, pd.DataFrame] = {}
-    with mp.Pool(processes=num_processes) as pool:
+    with create_shard_pool(num_processes) as pool:
         for shard_index, df in pool.imap_unordered(kwic_worker, worker_args):
             results[shard_index] = df
             if on_shard_complete is not None:
