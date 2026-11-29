@@ -2,7 +2,7 @@
 
 ## Status
 
-- Proposed feature / change request. The immediate fix (#405) is deployed; the containment work is not started.
+- Proposed feature / change request. The immediate fix (#405) is deployed. A cheaper shard merge (#417) is merged into `dev` but not deployed. The containment work is not started.
 - Scope: production execution, failure handling and resource limits for ticketed N-gram and KWIC jobs, and blocking work in API route handlers
 - Goal: one expensive or stuck N-gram request must not block KWIC, block other API requests, or occupy N-gram capacity indefinitely
 - Evidence: the incidents, the reproduction and the memory analysis are in [Investigation Notes](./NGRAM_KWIC_WORKER_ISOLATION_INVESTIGATION.md).
@@ -66,11 +66,11 @@ The fix removes this hang, but not the causes in the Summary. A child killed by 
 - Redesigning frontend polling or result presentation.
 - Horizontal multi-host scaling.
 - Replacing Celery or Redis.
-- Optimizing N-gram compute (`iterrows()`, aggregate merging). Those changes are useful, but they belong in a separate performance proposal. They do not remove the need for limits.
+- Optimizing N-gram compute, such as the `iterrows()` walk over each concordance. That belongs in a separate performance proposal. The aggregate merge was made cheaper separately, in #417. Neither removes the need for limits.
 
 ## Current Behavior
 
-These facts were verified against the code at commit `28fb750`, plus the pool fix from #405.
+These facts were verified against the code at commit `28fb750`, plus the pool fix from #405. The aggregate merge has since changed in #417; the N-gram process use section describes both.
 
 **Queues and workers**
 
@@ -94,7 +94,8 @@ These facts were verified against the code at commit `28fb750`, plus the pool fi
 
 - There is no hit-count check before an N-gram query runs. `/ngrams/estimate` exists, but only the frontend reads it.
 - For each shard, the code builds a full concordance and walks it with `DataFrame.iterrows()` (`core/n_grams/compute.py`).
-- Each time a shard completes, `_merge_ngrams_aggregate` splits and re-joins the document-ID strings of the whole running aggregate, and the service writes the whole aggregate to feather. The cost grows with shard count times aggregate size.
+- Before #417, each time a shard completed, `_merge_ngrams_aggregate` split, de-duplicated and re-joined the document-ID strings of the whole running aggregate, and the service wrote the whole aggregate to feather. The cost grew with shard count times aggregate size.
+- Since #417 (on `dev`, not deployed), the merge joins on `ngram`, adds counts and concatenates document strings, which is safe because shards cover disjoint year ranges. Documents are sorted and de-duplicated once, in the final result, so final results are unchanged. The partial aggregate is written after the first shard and then at most once per `ngrams.partial_write_interval_seconds` (5). In a synthetic run of 32 shards with 150,000 n-grams each, the merge took 8.8 s instead of 141 s. Each merge and each partial write still costs time in proportion to the aggregate size.
 
 **API process**
 
@@ -164,7 +165,7 @@ sequenceDiagram
         W->>W: Merge into the whole running aggregate
         W->>F: Rewrite the full aggregate (lz4)
     end
-    Note over W,F: Measured for och, n=2, 32 processes:<br/>merge 81 %, write 10 % of 210 s
+    Note over W,F: Before #417, measured for och, n=2, 32 processes:<br/>merge 81 %, write 10 % of 210 s.<br/>Since #417: cheaper merge, write at most every 5 s
     alt A child dies (OOM, CQP crash)
         P--xW: Its shard never returns
         Note over W: imap_unordered waits forever<br/>No time limit is set
@@ -255,7 +256,7 @@ More workers let requests run in parallel, but each one costs a full corpus load
 
 ### Optimize N-gram compute first
 
-Faster compute makes long tasks less common but does not bound them. A frequent word can still produce millions of windows. Limits come first, and optimization is a separate proposal.
+Faster compute makes long tasks less common but does not bound them. A frequent word can still produce millions of windows. #417 made merging much cheaper, but a ticket like `och` still holds the N-gram worker for minutes, and a dead child still hangs it. Limits come first, and further optimization is a separate proposal.
 
 ## Risks And Tradeoffs
 
@@ -304,6 +305,7 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 ## Recommended Delivery Order
 
 1. Immediate fix: default signal handling in pool children, and regression tests. Done (#405, deployed 2026-11-29).
+   - Cheaper shard merge and throttled partial writes, outside this proposal's scope. Merged into `dev` (#417), not deployed.
 2. Containment: separate queues and workers, prefetch of one, process cap, stall timeout and hard ceiling, `ProcessPoolExecutor`, the handler change and the diagnostics.
 3. Hit limit at submit time, once the threshold is chosen.
 4. Measure queue wait, task duration, CPU, memory and process counts under representative load.
