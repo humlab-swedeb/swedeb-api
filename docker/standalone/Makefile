@@ -18,7 +18,8 @@
 #   3. make fetch          downloads build-image, Dockerfile, this Makefile and the capture script
 #   4. make deploy-info    shows the commits that will be built (checks EXPECT_COMMIT when set)
 #      make deploy-image   builds $(DEPLOY_IMAGE):$(DEPLOY_TAG)
-#   5. make quadlet-diff   compares the installed quadlets with the ones on $(SOURCE_REF)
+#   5. make quadlet-diff   compares the installed quadlets with the ones on $(SOURCE_REF), ignoring
+#                          comments and blank lines
 #   6. make restart        restarts the API and both workers (not Redis)
 #   7. make verify         checks containers, image, API and the worker's init process
 
@@ -129,7 +130,7 @@ deploy-image: deploy-info
 quadlet-diff:
 	@status=0; \
 	for f in $(QUADLETS); do \
-		if diff -u --label "$(SOURCE_REF)/$$f" --label "$(QUADLET_DIR)/$$f" \
+		if diff -u -B -I '^[[:space:]]*#' --label "$(SOURCE_REF)/$$f" --label "$(QUADLET_DIR)/$$f" \
 			<(curl -fsSL "$(RAW_URL)/docker/quadlets/$$f") "$(QUADLET_DIR)/$$f"; then \
 			echo "same: $$f"; \
 		else \
@@ -159,8 +160,8 @@ verify:
 		sleep 2; \
 	done; \
 	echo "verify: $(API_URL) did not answer within 60 s" >&2; exit 1
-	@podman top $(WORKER_CONTAINER) pid args | sed -n 2p | grep -q catatonit \
-		&& echo "multiprocessing worker: catatonit is PID 1" \
+	@podman top $(WORKER_CONTAINER) pid args | sed -n 2p | grep -qE '^ *1 .*(podman-init|catatonit)' \
+		&& echo "multiprocessing worker: init (catatonit) is PID 1" \
 		|| { echo "verify: the multiprocessing worker has no init process (RunInit=true missing?)" >&2; exit 1; }
 	@journalctl --user -u multiprocessing-worker.service -n 30 --no-pager -o cat | grep -m1 ' ready\.' \
 		|| echo "verify: the multiprocessing worker has not logged 'ready' yet; check again with make status" >&2
