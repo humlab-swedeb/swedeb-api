@@ -2,7 +2,7 @@
 
 Strategy
 --------
-Unit tests (asyncio.run)
+Unit tests (direct calls)
     Test individual endpoint handler functions directly with MagicMock services.
     No real corpus or ResultStore is needed.
 
@@ -165,30 +165,26 @@ def _make_commons_mock() -> MagicMock:
 class TestEstimateNgramsHits:
     def test_returns_in_vocabulary_and_count(self):
         svc = _make_word_trends_service_mock(count=100)
-        result = asyncio.run(
-            estimate_ngrams_hits(word="demokrati", commons=_make_commons_mock(), word_trends_service=svc)
-        )
+        result = estimate_ngrams_hits(word="demokrati", commons=_make_commons_mock(), word_trends_service=svc)
         assert result.in_vocabulary is True
         assert result.estimated_hits == 100
 
     def test_returns_not_in_vocabulary_when_count_is_none(self):
         svc = _make_word_trends_service_mock(count=None)
-        result = asyncio.run(estimate_ngrams_hits(word="xyzzy", commons=_make_commons_mock(), word_trends_service=svc))
+        result = estimate_ngrams_hits(word="xyzzy", commons=_make_commons_mock(), word_trends_service=svc)
         assert result.in_vocabulary is False
         assert result.estimated_hits is None
 
     def test_phrase_estimate_is_unavailable(self):
         svc = _make_word_trends_service_mock(count=50)
-        result = asyncio.run(
-            estimate_ngrams_hits(word="social demokrati", commons=_make_commons_mock(), word_trends_service=svc)
-        )
+        result = estimate_ngrams_hits(word="social demokrati", commons=_make_commons_mock(), word_trends_service=svc)
         assert result.in_vocabulary is None
         assert result.estimated_hits is None
         svc.estimate_hits.assert_not_called()
 
     def test_whitespace_only_estimate_is_unavailable(self):
         svc = _make_word_trends_service_mock(count=50)
-        result = asyncio.run(estimate_ngrams_hits(word="   ", commons=_make_commons_mock(), word_trends_service=svc))
+        result = estimate_ngrams_hits(word="   ", commons=_make_commons_mock(), word_trends_service=svc)
         assert result.in_vocabulary is None
         assert result.estimated_hits is None
         svc.estimate_hits.assert_not_called()
@@ -203,15 +199,13 @@ class TestSubmitNgramsQuery:
     _MOCK_CWB_OPTS: dict = {"registry_dir": "/tmp/reg", "corpus_name": "test", "data_dir": "/tmp/d"}
 
     def _run_submit(self, ticket_service: NGramsTicketService | MagicMock) -> object:
-        return asyncio.run(
-            submit_ngrams_query(
-                request=_SAMPLE_REQUEST,
-                background_tasks=BackgroundTasks(),
-                ngrams_service=_make_ngrams_service_mock(),
-                ngrams_ticket_service=ticket_service,
-                result_store=MagicMock(),
-                cwb_opts=self._MOCK_CWB_OPTS,
-            )
+        return submit_ngrams_query(
+            request=_SAMPLE_REQUEST,
+            background_tasks=BackgroundTasks(),
+            ngrams_service=_make_ngrams_service_mock(),
+            ngrams_ticket_service=ticket_service,
+            result_store=MagicMock(),
+            cwb_opts=self._MOCK_CWB_OPTS,
         )
 
     def test_creates_ticket_and_returns_202_payload(self):
@@ -232,15 +226,13 @@ class TestSubmitNgramsQuery:
         ticket_svc = MagicMock()
         ticket_svc.submit_query.return_value = MagicMock(ticket_id="t-2", status="pending", expires_at=None)
         bt = MagicMock(spec=BackgroundTasks)
-        asyncio.run(
-            submit_ngrams_query(
-                request=_SAMPLE_REQUEST,
-                background_tasks=bt,
-                ngrams_service=_make_ngrams_service_mock(),
-                ngrams_ticket_service=ticket_svc,
-                result_store=MagicMock(),
-                cwb_opts=self._MOCK_CWB_OPTS,
-            )
+        submit_ngrams_query(
+            request=_SAMPLE_REQUEST,
+            background_tasks=bt,
+            ngrams_service=_make_ngrams_service_mock(),
+            ngrams_ticket_service=ticket_svc,
+            result_store=MagicMock(),
+            cwb_opts=self._MOCK_CWB_OPTS,
         )
         bt.add_task.assert_called_once()
         assert bt.add_task.call_args[0][0] == ticket_svc.execute_ticket
@@ -255,15 +247,13 @@ class TestSubmitNgramsQuery:
             patch("api_swedeb.celery_app.celery_app.send_task", side_effect=RuntimeError("broker unavailable")),
         ):
             with pytest.raises(HTTPException) as exc_info:
-                asyncio.run(
-                    submit_ngrams_query(
-                        request=_SAMPLE_REQUEST,
-                        background_tasks=BackgroundTasks(),
-                        ngrams_service=_make_ngrams_service_mock(),
-                        ngrams_ticket_service=ticket_svc,
-                        result_store=result_store,
-                        cwb_opts=self._MOCK_CWB_OPTS,
-                    )
+                submit_ngrams_query(
+                    request=_SAMPLE_REQUEST,
+                    background_tasks=BackgroundTasks(),
+                    ngrams_service=_make_ngrams_service_mock(),
+                    ngrams_ticket_service=ticket_svc,
+                    result_store=result_store,
+                    cwb_opts=self._MOCK_CWB_OPTS,
                 )
 
         assert exc_info.value.status_code == 503
@@ -277,13 +267,11 @@ class TestSubmitNgramsQuery:
 
 class TestGetNgramsTicketStatus:
     def _run_status(self, ticket_svc: MagicMock, response: Response | None = None) -> object:
-        return asyncio.run(
-            get_ngrams_ticket_status(
-                ticket_id="t-1",
-                response=response or MagicMock(),
-                ngrams_ticket_service=ticket_svc,
-                result_store=MagicMock(),
-            )
+        return get_ngrams_ticket_status(
+            ticket_id="t-1",
+            response=response or MagicMock(),
+            ngrams_ticket_service=ticket_svc,
+            result_store=MagicMock(),
         )
 
     def _future(self) -> datetime:

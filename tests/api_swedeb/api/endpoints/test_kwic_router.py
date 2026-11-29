@@ -44,15 +44,13 @@ class TestKWICRouterEndpoints:
         )()
         result_store = MagicMock(cleanup_interval_seconds=60)
 
-        result = asyncio.run(
-            submit_kwic_query(
-                request=request,
-                background_tasks=background_tasks,
-                kwic_service=MagicMock(),
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=result_store,
-                cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-            )
+        result = submit_kwic_query(
+            request=request,
+            background_tasks=background_tasks,
+            kwic_service=MagicMock(),
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=result_store,
+            cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
         )
 
         kwic_ticket_service.submit_query.assert_called_once_with(request, result_store)
@@ -74,15 +72,13 @@ class TestKWICRouterEndpoints:
             patch("api_swedeb.api.v1.endpoints.kwic_router.ConfigValue.resolve", return_value=True),
             patch("api_swedeb.celery_app.celery_app.send_task") as send_task,
         ):
-            result = asyncio.run(
-                submit_kwic_query(
-                    request=request,
-                    background_tasks=background_tasks,
-                    kwic_service=MagicMock(),
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=result_store,
-                    cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-                )
+            result = submit_kwic_query(
+                request=request,
+                background_tasks=background_tasks,
+                kwic_service=MagicMock(),
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=result_store,
+                cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
             )
 
         assert result.ticket_id == "ticket-1"
@@ -106,15 +102,13 @@ class TestKWICRouterEndpoints:
         result_store = MagicMock(cleanup_interval_seconds=45)
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                submit_kwic_query(
-                    request=request,
-                    background_tasks=background_tasks,
-                    kwic_service=MagicMock(),
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=result_store,
-                    cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-                )
+            submit_kwic_query(
+                request=request,
+                background_tasks=background_tasks,
+                kwic_service=MagicMock(),
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=result_store,
+                cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
             )
 
         assert excinfo.value.status_code == 429
@@ -136,15 +130,13 @@ class TestKWICRouterEndpoints:
             patch("api_swedeb.celery_app.celery_app.send_task", side_effect=RuntimeError("broker unavailable")),
         ):
             with pytest.raises(HTTPException) as excinfo:
-                asyncio.run(
-                    submit_kwic_query(
-                        request=request,
-                        background_tasks=background_tasks,
-                        kwic_service=MagicMock(),
-                        kwic_ticket_service=kwic_ticket_service,
-                        result_store=result_store,
-                        cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-                    )
+                submit_kwic_query(
+                    request=request,
+                    background_tasks=background_tasks,
+                    kwic_service=MagicMock(),
+                    kwic_ticket_service=kwic_ticket_service,
+                    result_store=result_store,
+                    cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
                 )
 
         assert excinfo.value.status_code == 503
@@ -159,13 +151,11 @@ class TestKWICRouterEndpoints:
             expires_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
 
-        result = asyncio.run(
-            get_kwic_ticket_status(
-                ticket_id="ticket-1",
-                response=MagicMock(headers={}),
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=MagicMock(),
-            )
+        result = get_kwic_ticket_status(
+            ticket_id="ticket-1",
+            response=MagicMock(headers={}),
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=MagicMock(),
         )
 
         assert result.status == "ready"
@@ -176,13 +166,11 @@ class TestKWICRouterEndpoints:
         kwic_ticket_service.get_status.side_effect = ResultStoreNotFound("missing")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_kwic_ticket_status(
-                    ticket_id="ticket-1",
-                    response=MagicMock(headers={}),
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=MagicMock(),
-                )
+            get_kwic_ticket_status(
+                ticket_id="ticket-1",
+                response=MagicMock(headers={}),
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 404

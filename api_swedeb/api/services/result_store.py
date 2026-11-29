@@ -82,6 +82,7 @@ class ResultStore:
         max_pending_jobs: int,
         max_page_size: int,
         artifact_cache_max_entries: int = 16,
+        artifact_cache_max_bytes: int = 4 * 1024**3,
         sorted_positions_cache_max_entries: int = 64,
         ticket_state_store: TicketStateStore | None = None,
     ) -> None:
@@ -93,6 +94,7 @@ class ResultStore:
         self.max_pending_jobs: int = max_pending_jobs
         self.max_page_size: int = max_page_size
         self.artifact_cache_max_entries: int = max(0, artifact_cache_max_entries)
+        self.artifact_cache_max_bytes: int = max(0, artifact_cache_max_bytes)
         self.sorted_positions_cache_max_entries: int = max(0, sorted_positions_cache_max_entries)
         self.ticket_state_store: TicketStateStore | None = ticket_state_store
         self._lock: Lock = Lock()
@@ -100,6 +102,7 @@ class ResultStore:
         self._tickets: dict[str, TicketMeta] = {}
         self._cleanup_task: asyncio.Task[None] | None = None
         self._artifact_cache: OrderedDict[tuple[str, int], pd.DataFrame] = OrderedDict()
+        self._artifact_cache_sizes: dict[tuple[str, int], int] = {}
         self._sorted_positions_cache: OrderedDict[
             tuple[str, int, tuple[str, ...], tuple[bool, ...]], tuple[int, ...]
         ] = OrderedDict()
@@ -115,6 +118,7 @@ class ResultStore:
             max_pending_jobs=ConfigValue("cache.max_pending_jobs").resolve(),
             max_page_size=ConfigValue("cache.max_page_size").resolve(),
             artifact_cache_max_entries=ConfigValue("cache.artifact_cache_max_entries", default=16).resolve(),
+            artifact_cache_max_bytes=ConfigValue("cache.artifact_cache_max_bytes", default=4 * 1024**3).resolve(),
             sorted_positions_cache_max_entries=ConfigValue(
                 "cache.sorted_positions_cache_max_entries", default=64
             ).resolve(),
@@ -126,7 +130,7 @@ class ResultStore:
             self.root_dir.mkdir(parents=True, exist_ok=True)
             (self.root_dir / "archives").mkdir(exist_ok=True)
             self._cleanup_partial_files_locked()
-            self._artifact_cache.clear()
+            self._clear_artifact_cache_locked()
             self._sorted_positions_cache.clear()
             self._started = True
 
@@ -148,7 +152,7 @@ class ResultStore:
             self.root_dir.mkdir(parents=True, exist_ok=True)
             (self.root_dir / "archives").mkdir(exist_ok=True)
             self._cleanup_partial_files_locked()
-            self._artifact_cache.clear()
+            self._clear_artifact_cache_locked()
             self._sorted_positions_cache.clear()
             self._started = True
 
@@ -168,7 +172,7 @@ class ResultStore:
 
         with self._lock:
             self._cleanup_partial_files_locked()
-            self._artifact_cache.clear()
+            self._clear_artifact_cache_locked()
             self._sorted_positions_cache.clear()
             self._started = False
 
@@ -1056,19 +1060,42 @@ class ResultStore:
     def _invalidate_ticket_cache_locked(self, ticket_id: str) -> None:
         artifact_keys = [k for k in self._artifact_cache if k[0] == ticket_id]
         for k in artifact_keys:
-            self._artifact_cache.pop(k, None)
+            self._drop_cached_artifact_locked(k)
         sorted_keys = [k for k in self._sorted_positions_cache if k[0] == ticket_id]
         for k in sorted_keys:
             self._sorted_positions_cache.pop(k, None)
 
     def _cache_artifact_locked(self, ticket_id: str, shards_complete: int, artifact: pd.DataFrame) -> None:
+        """Cache an artifact version, bounded by entry count and by total memory.
+
+        A new version of a ticket replaces its older versions. Entries are evicted oldest first
+        while either bound is exceeded, and an artifact larger than the byte bound is not cached.
+        """
         if self.artifact_cache_max_entries <= 0:
             return
         cache_key = (ticket_id, shards_complete)
+        for key in [k for k in self._artifact_cache if k[0] == ticket_id and k != cache_key]:
+            self._drop_cached_artifact_locked(key)
+        size = int(artifact.memory_usage(deep=True).sum())
+        if size > self.artifact_cache_max_bytes:
+            self._drop_cached_artifact_locked(cache_key)
+            return
         self._artifact_cache[cache_key] = artifact
+        self._artifact_cache_sizes[cache_key] = size
         self._artifact_cache.move_to_end(cache_key)
-        while len(self._artifact_cache) > self.artifact_cache_max_entries:
-            self._artifact_cache.popitem(last=False)
+        while len(self._artifact_cache) > self.artifact_cache_max_entries or (
+            sum(self._artifact_cache_sizes.values()) > self.artifact_cache_max_bytes
+        ):
+            oldest, _ = self._artifact_cache.popitem(last=False)
+            self._artifact_cache_sizes.pop(oldest, None)
+
+    def _drop_cached_artifact_locked(self, cache_key: tuple[str, int]) -> None:
+        self._artifact_cache.pop(cache_key, None)
+        self._artifact_cache_sizes.pop(cache_key, None)
+
+    def _clear_artifact_cache_locked(self) -> None:
+        self._artifact_cache.clear()
+        self._artifact_cache_sizes.clear()
 
     def _cache_sorted_positions_locked(
         self,

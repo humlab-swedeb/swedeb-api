@@ -416,7 +416,7 @@ class KWICTicketService:
                     raise ResultStoreNotFound("Ticket query failed")
                 await asyncio.sleep(2)
             try:
-                data: pd.DataFrame = pd.read_feather(artifact_path)
+                data: pd.DataFrame = await asyncio.to_thread(pd.read_feather, artifact_path)
             except Exception as exc:
                 raise ResultStoreNotFound("Ticket artifact not found or expired") from exc
         else:
@@ -435,7 +435,7 @@ class KWICTicketService:
                         detail="Download timed out waiting for KWIC query to complete",
                     )
                 await asyncio.sleep(2)
-            data = result_store.load_artifact(ticket_id)
+            data = await asyncio.to_thread(result_store.load_artifact, ticket_id)
 
         return data.drop(columns=[TICKET_ROW_ID], errors="ignore")
 
