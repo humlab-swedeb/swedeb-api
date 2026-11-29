@@ -8,7 +8,7 @@
 
 Related documents:
 
-- [Isolate and Bound N-Gram Ticket Execution](./NGRAM_KWIC_WORKER_ISOLATION.md): short-term containment. This proposal assumes it ships first.
+- [Isolate and Bound N-Gram Ticket Execution](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md): short-term containment. This proposal assumes it ships first.
 - [Multiuser Usage Assessment](./done/MULTIUSER_USAGE_ASSESSMENT.md): ticket-state and multi-process correctness work, already done.
 - [Internal Ticket Diagnostics Endpoint](./future/TICKET_DIAGNOSTICS_ENDPOINT.md): related diagnostics work.
 
@@ -68,7 +68,7 @@ No single setting says how many cores each tool may use, so overload depends on 
 
 ## Non-Goals
 
-- Short-term containment (queue split, process caps, time limits, pool-failure handling), which is covered by [the containment proposal](./NGRAM_KWIC_WORKER_ISOLATION.md).
+- Short-term containment (queue split, process caps, time limits, pool-failure handling), which is covered by [the containment proposal](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md).
 - Changing what results mean. N-gram windows, modes, counts and document lists stay the same.
 - Multi-container scaling, which is covered by [the multi-container proposal](./future/MULTIUSER_PHASE3_MULTI_CONTAINER_SCALING.md).
 - Replacing Celery, Redis or CWB.
@@ -164,7 +164,7 @@ Peak memory for the whole run was 9.6 GB.
 What this shows:
 
 - **For the most frequent word, the scan is only about 1.8 times faster.** That is too small a gain on its own to justify a second execution path.
-- **One process on the full corpus finishes in minutes, not hours.** The current per-shard compute alone does not explain the hours-long run in the 2026-11-12 incident. The multiprocess path adds overhead: one shard per CPU, a full aggregate merge and a full feather write after every shard. A hung pool is also possible (see [the containment proposal](./NGRAM_KWIC_WORKER_ISOLATION.md)). Both are more likely causes than the n-gram computation itself. This is an inference from one run on a development machine, not a measurement of production.
+- **One process on the full corpus finishes in minutes, not hours.** The current per-shard compute alone does not explain the hours-long run in the 2026-11-12 incident. The multiprocess path adds overhead: one shard per CPU, a full aggregate merge and a full feather write after every shard. A hung pool is also possible (see [the containment proposal](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md)). Both are more likely causes than the n-gram computation itself. This is an inference from one run on a development machine, not a measurement of production.
 
 **The multiprocess ticket path on the same query** (`execute_ngrams_multiprocess` with 32 processes). Its per-shard callback does what the ticket service does: it writes the full running aggregate as an lz4 feather file. The Redis ticket-state updates were left out.
 
@@ -179,7 +179,7 @@ The result was identical to the single-process result.
 
 - **The serial merge in the parent process is the bottleneck.** 32 processes give only a 1.5 times speed-up over one process. The first shard result arrived after 18 s. Near the end, results arrived about 12 s apart, which is the time it takes to merge one shard into an aggregate of about 600,000 rows and write it. The children had probably finished long before, and their results were waiting for the parent. The arrival times were recorded, but not when each child finished.
 - **The equal-year shards are uneven.** The shards for recent decades arrived last. That fits the expectation that later years contain more text, but the time between a shard being sent and its result arriving also includes waiting for the parent.
-- **The path took minutes, not hours,** on a development machine with 32 CPUs. The production outages are not caused by computation. Their cause has since been confirmed: an exception inside the pool block makes `pool.terminate()` wait forever for children that swallow SIGTERM through Celery's inherited handler. See Root cause in [the containment proposal](./NGRAM_KWIC_WORKER_ISOLATION.md#root-cause-confirmed-2026-11-28).
+- **The path took minutes, not hours,** on a development machine with 32 CPUs. The production outages are not caused by computation. Their cause has since been confirmed: an exception inside the pool block makes `pool.terminate()` wait forever for children that swallow SIGTERM through Celery's inherited handler. See Root cause in [the containment proposal](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md#root-cause-confirmed-2026-11-28).
 
 **Not yet measured:**
 
@@ -248,7 +248,7 @@ Committing to precomputed tables before the spike risks building a large offline
 
 ## Recommended Delivery Order
 
-1. Prerequisite: [containment](./NGRAM_KWIC_WORKER_ISOLATION.md) ships.
+1. Prerequisite: [containment](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md) ships.
 2. Query cost records, then collect a few weeks of data.
 3. Result reuse and the host budget. Neither depends on the data.
 4. Option A for N-gram, together with one execution path and tests.
