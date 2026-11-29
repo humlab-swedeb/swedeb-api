@@ -9,9 +9,9 @@ BindsTo=redis.service
 PartOf=redis.service
 
 [Container]
-Image=ghcr.io/humlab-swedeb/swedeb-api:staging
-ContainerName=swedeb-celery-worker-staging
-Network=swedeb-staging-app.network
+Image=localhost/swedeb-api:staging
+ContainerName=swedeb-celery-worker
+Network=swedeb-app.network
 
 # Mount same data volumes as the API container
 Volume=%h/data/v1.4.1:/data:ro

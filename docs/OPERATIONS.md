@@ -373,7 +373,8 @@ Quadlet files:
 - `docker/quadlets/redis.container`: Redis 7 service; uses `appendonly yes` for AOF persistence
 - `docker/quadlets/celery-worker.container`: default-queue Celery worker for word-trend speeches and other lightweight jobs
 - `docker/quadlets/multiprocessing-worker.container`: dedicated solo-pool Celery worker for the `multiprocessing` queue
-- `docker/quadlets/swedeb-staging-app.container`: API container for the staging environment
+- `docker/quadlets/swedeb-app.container`: API container
+- `docker/quadlets/swedeb-app.network`: private Podman network shared by the API, the workers and Redis
 
 The default worker starts with:
 
@@ -387,7 +388,7 @@ The dedicated multiprocessing worker starts with:
 celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
 ```
 
-The worker reads its configuration from `SWEDEB_CONFIG_PATH` during the `worker_init` signal, then calls `configure_celery()` to apply broker and backend URLs. In the staging Quadlets, `SWEDEB_CONFIG_PATH` is set explicitly to `/app/config/config.yml`, which matches the mounted runtime config path.
+The worker reads its configuration from `SWEDEB_CONFIG_PATH` during the `worker_init` signal, then calls `configure_celery()` to apply broker and backend URLs. In the Quadlets, `SWEDEB_CONFIG_PATH` is set explicitly to `/app/config/config.yml`, which matches the mounted runtime config path.
 
 The shared image entrypoint executes any explicit container command before falling back to the default Uvicorn startup. This allows the worker Quadlet to run `celery ... worker` while the API container continues to boot the web app by default.
 
@@ -397,7 +398,7 @@ The API routes multiprocessing-capable tickets such as KWIC to `celery.multiproc
 
 Service dependency order: `redis.service` must be running before `celery-worker.service`, `multiprocessing-worker.service`, and the API service. The API and worker units declare that relationship explicitly, and `BindsTo=` plus `PartOf=` ensure they are restarted when Redis is restarted so their Celery clients reconnect cleanly.
 
-The `Network=swedeb-staging-app.network` setting already makes Quadlet generate the required network dependency. Do not add manual `Requires=` or `After=` lines that reference `swedeb-staging-app.network` directly; that is a Quadlet file name, not a valid systemd unit name.
+The `Network=swedeb-app.network` setting already makes Quadlet generate the required network dependency. Do not add manual `Requires=` or `After=` lines that reference `swedeb-app.network` directly; that is a Quadlet file name, not a valid systemd unit name.
 
 The API container, both Celery worker containers, and the Redis container must all be on the same Podman network (`swedeb-*-app.network`). The API and workers must share a common writable volume mounted at `cache.root_dir` (default: `/tmp/swedeb-kwic-cache`) so that ticket artifacts written by workers are visible to the API when a client polls for results. They must also agree on the same `cache.ticket_state_backend_url` and `cache.ticket_state_prefix` so ticket counters and metadata are shared across processes.
 

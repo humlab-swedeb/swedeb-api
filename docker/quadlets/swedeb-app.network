@@ -1,7 +1,7 @@
-# configuration/quadlets/swedeb-staging-app.network
+# configuration/quadlets/swedeb-app.network
 
 [Unit]
-Description=Private network for the Swedeb Staging application
+Description=Private network for the Swedeb application
 After=network-online.target
 Wants=network-online.target
 

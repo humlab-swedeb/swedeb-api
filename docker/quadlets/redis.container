@@ -6,8 +6,8 @@ Description=Redis broker for Swedeb Celery workers
 
 [Container]
 Image=docker.io/redis:7-alpine
-ContainerName=swedeb-redis-staging
-Network=swedeb-staging-app.network
+ContainerName=swedeb-redis
+Network=swedeb-app.network
 PodmanArgs=--network-alias redis
 Volume=redis_data:/data
 
