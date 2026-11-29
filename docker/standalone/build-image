@@ -1,0 +1,179 @@
+#!/usr/bin/env bash
+# Builds the standalone Swedeb image with podman from a backend and a frontend ref on GitHub.
+#
+# Each ref is a branch or a tag. The script resolves it to a commit with `git ls-remote`, and the
+# Dockerfile clones the ref and checks out exactly that commit.
+#
+# The image is tagged IMAGE_NAME:IMAGE_TAG. It is also tagged IMAGE_NAME:latest, but only when
+# BACKEND_TAG is `main` or a semantic version (for example 0.7.0 or v0.7.0-rc.1).
+#
+# Usage: build-image [--info] [--dry-run] [--no-cache] [-h|--help]
+#
+# Settings are read from these places, the first one that sets a value wins:
+#   1. environment variables (the Makefile passes its command-line variables through),
+#   2. a .env file (see .env.example),
+#   3. the defaults below.
+# The .env file is the first of these that exists, with paths relative to this script's folder:
+#   ../configuration/secrets/.env   (the production layout, shared with the containers)
+#   .env
+# The script stops when neither exists.
+# The .env file holds KEY=VALUE lines. Values may be quoted. Blank lines and lines that start
+# with # are skipped, and so are keys not listed below, such as the app's own settings.
+# Any other line is an error.
+#
+#   BACKEND_TAG     backend branch or tag             (default: staging)
+#   FRONTEND_TAG    frontend branch or tag            (default: staging)
+#   BACKEND_REPO    backend clone URL                 (default: https://github.com/humlab-swedeb/swedeb-api.git)
+#   FRONTEND_REPO   frontend clone URL                (default: https://github.com/humlab-swedeb/swedeb_frontend.git)
+#   IMAGE_NAME      image repository                  (default: ghcr.io/humlab-swedeb/swedeb-api)
+#   IMAGE_TAG       image tag                         (default: BACKEND_TAG, with "/" replaced by "-")
+#   DOCKERFILE      Dockerfile path, relative to this script's folder (default: Dockerfile)
+#   OPTS            extra podman build options, split on whitespace (for example "--no-cache")
+#
+# Options:
+#   --info      print the resolved commits and image tags, then exit without building
+#   --dry-run   print the podman build command instead of running it
+#   --no-cache  add --no-cache to the podman build options
+set -euo pipefail
+
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ENV_FILES=("${SCRIPT_DIR}/../configuration/secrets/.env" "${SCRIPT_DIR}/.env")
+SETTINGS=(BACKEND_TAG FRONTEND_TAG BACKEND_REPO FRONTEND_REPO IMAGE_NAME IMAGE_TAG DOCKERFILE OPTS)
+
+die() {
+    echo "build-image: $*" >&2
+    exit 1
+}
+
+usage() {
+    sed -n '2,/^set -euo pipefail$/{/^set /d;s/^# \{0,1\}//;p}' "${BASH_SOURCE[0]}"
+}
+
+info_only=0
+dry_run=0
+no_cache=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --info) info_only=1 ;;
+        --dry-run) dry_run=1 ;;
+        --no-cache) no_cache=1 ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *) die "unknown option: $1 (see --help)" ;;
+    esac
+    shift
+done
+
+# Reads KEY=VALUE lines from the .env file without running it as shell code. A key that is
+# already set to a non-empty value in the environment keeps that value. Empty counts as unset,
+# because the Makefile exports settings that are not given on its command line as empty.
+load_env_file() {
+    local file=$1 line key value number=0
+    while IFS= read -r line || [ -n "${line}" ]; do
+        number=$((number + 1))
+        line=${line%$'\r'}
+        [[ ${line} =~ ^[[:space:]]*(#|$) ]] && continue
+        [[ ${line} =~ ^[[:space:]]*(export[[:space:]]+)?([A-Z_]+)=(.*)$ ]] \
+            || die "${file}:${number}: expected KEY=VALUE"
+        key=${BASH_REMATCH[2]}
+        value=${BASH_REMATCH[3]}
+        [[ " ${SETTINGS[*]} " == *" ${key} "* ]] || continue
+        if [[ ${value} =~ ^\"(.*)\"$ || ${value} =~ ^\'(.*)\'$ ]]; then
+            value=${BASH_REMATCH[1]}
+        fi
+        [ -n "${!key:-}" ] || printf -v "${key}" '%s' "${value}"
+    done < "${file}"
+}
+
+env_file=
+for candidate in "${ENV_FILES[@]}"; do
+    if [ -f "${candidate}" ]; then
+        env_file=$(cd "$(dirname "${candidate}")" && pwd)/$(basename "${candidate}")
+        break
+    fi
+done
+[ -n "${env_file}" ] || die "no .env file found; looked for: ${ENV_FILES[*]}"
+load_env_file "${env_file}"
+
+BACKEND_TAG=${BACKEND_TAG:-staging}
+FRONTEND_TAG=${FRONTEND_TAG:-staging}
+BACKEND_REPO=${BACKEND_REPO:-https://github.com/humlab-swedeb/swedeb-api.git}
+FRONTEND_REPO=${FRONTEND_REPO:-https://github.com/humlab-swedeb/swedeb_frontend.git}
+IMAGE_NAME=${IMAGE_NAME:-ghcr.io/humlab-swedeb/swedeb-api}
+IMAGE_TAG=${IMAGE_TAG:-${BACKEND_TAG//\//-}}
+DOCKERFILE=${DOCKERFILE:-Dockerfile}
+[[ ${DOCKERFILE} == /* ]] || DOCKERFILE=${SCRIPT_DIR}/${DOCKERFILE}
+OPTS=${OPTS:-}
+
+# Semantic version 2.0.0, optionally prefixed with "v" as in this project's release tags.
+SEMVER_PATTERN='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+
+# Allowed characters and length of an OCI image tag.
+IMAGE_TAG_PATTERN='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$'
+
+read -r -a build_opts <<< "${OPTS}"
+[ "${no_cache}" = 0 ] || build_opts+=(--no-cache)
+
+# Prints the commit that a branch or tag points to, or nothing when the ref does not exist.
+# ls-remote sorts its output by ref name, so a tag comes after a branch with the same name, and the
+# peeled "^{}" line of an annotated tag (the commit, not the tag object) comes last.
+resolve_commit() {
+    local repo=$1 ref=$2
+    GIT_TERMINAL_PROMPT=0 git ls-remote "${repo}" \
+        "refs/heads/${ref}" "refs/tags/${ref}" "refs/tags/${ref}^{}" | tail -n1 | cut -f1
+}
+
+is_latest_ref() {
+    [ "$1" = "main" ] || [[ $1 =~ ${SEMVER_PATTERN} ]]
+}
+
+[[ ${IMAGE_TAG} =~ ${IMAGE_TAG_PATTERN} ]] || die "invalid image tag: ${IMAGE_TAG}"
+[ -f "${DOCKERFILE}" ] || die "Dockerfile not found: ${DOCKERFILE}"
+
+tag_latest=0
+if is_latest_ref "${BACKEND_TAG}"; then
+    tag_latest=1
+elif [ "${IMAGE_TAG}" = "latest" ]; then
+    die "IMAGE_TAG=latest needs BACKEND_TAG to be main or a semantic version, not ${BACKEND_TAG}"
+fi
+
+backend_commit=$(resolve_commit "${BACKEND_REPO}" "${BACKEND_TAG}") || die "cannot read ${BACKEND_REPO}"
+frontend_commit=$(resolve_commit "${FRONTEND_REPO}" "${FRONTEND_TAG}") || die "cannot read ${FRONTEND_REPO}"
+
+image_refs=("${IMAGE_NAME}:${IMAGE_TAG}")
+if [ "${tag_latest}" = 1 ] && [ "${IMAGE_TAG}" != "latest" ]; then
+    image_refs+=("${IMAGE_NAME}:latest")
+fi
+
+echo "Settings: ${env_file}"
+echo "Backend:  ${BACKEND_TAG} -> ${backend_commit:-<not found>}"
+echo "Frontend: ${FRONTEND_TAG} -> ${frontend_commit:-<not found>}"
+echo "Image:    ${image_refs[*]}"
+
+[ -n "${backend_commit}" ] || die "backend branch or tag ${BACKEND_TAG} not found in ${BACKEND_REPO}"
+[ -n "${frontend_commit}" ] || die "frontend branch or tag ${FRONTEND_TAG} not found in ${FRONTEND_REPO}"
+
+[ "${info_only}" = 0 ] || exit 0
+
+build_cmd=(podman build ${build_opts[@]+"${build_opts[@]}"}
+    --build-arg "BACKEND_REPO=${BACKEND_REPO}"
+    --build-arg "BACKEND_BRANCH=${BACKEND_TAG}"
+    --build-arg "BACKEND_COMMIT=${backend_commit}"
+    --build-arg "FRONTEND_REPO=${FRONTEND_REPO}"
+    --build-arg "FRONTEND_BRANCH=${FRONTEND_TAG}"
+    --build-arg "FRONTEND_COMMIT=${frontend_commit}")
+for ref in "${image_refs[@]}"; do
+    build_cmd+=(-t "${ref}")
+done
+build_cmd+=(-f "${DOCKERFILE}" "$(dirname "${DOCKERFILE}")")
+
+if [ "${dry_run}" = 1 ]; then
+    printf '%q ' "${build_cmd[@]}"
+    echo
+    exit 0
+fi
+
+echo "Building image using podman"
+"${build_cmd[@]}"

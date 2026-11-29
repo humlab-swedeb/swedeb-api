@@ -1,36 +1,20 @@
-IMAGE_NAME=ghcr.io/humlab-swedeb/swedeb-api
-IMAGE_TAG=staging
-DOCKERFILE=Dockerfile
+# Builds the standalone image. The build logic is in build-image; run `./build-image --help`.
+#
+# Settings come from ../configuration/secrets/.env or, when that is missing, .env in this
+# folder (copy .env.example); the build stops when neither exists. Override any of them on
+# the command line, for example:
+#   make image BACKEND_TAG=v0.7.0 FRONTEND_TAG=v0.11.0
+#   make image OPTS=--no-cache
+# The image is also tagged latest only when BACKEND_TAG is main or a semantic version.
 
-BACKEND_BRANCH=dev
-BACKEND_REPO=https://github.com/humlab-swedeb/swedeb-api.git
-BACKEND_COMMIT=$(shell \
-	GIT_TERMINAL_PROMPT=0 \
-	git ls-remote "$(BACKEND_REPO)" "refs/heads/$(BACKEND_BRANCH)" | cut -f1 \
-)
-
-FRONTEND_BRANCH=dev
-FRONTEND_REPO=https://github.com/humlab-swedeb/swedeb_frontend.git
-FRONTEND_COMMIT=$(shell \
-	GIT_TERMINAL_PROMPT=0 \
-	git ls-remote "$(FRONTEND_REPO)" "refs/heads/$(FRONTEND_BRANCH)" | cut -f1 \
-)
-
-# OPTS=--no-cache
-OPTS=
+# Passes settings given on the make command line to build-image. Unset ones come from .env or
+# the script's defaults.
+export BACKEND_TAG FRONTEND_TAG BACKEND_REPO FRONTEND_REPO IMAGE_NAME IMAGE_TAG DOCKERFILE OPTS
 
 .PHONY: image
-image: info
-	@echo "Building image using podman"
-	@podman build $(OPTS) \
-		--build-arg BACKEND_BRANCH="$(BACKEND_BRANCH)" \
-		--build-arg FRONTEND_BRANCH="$(FRONTEND_BRANCH)" \
-		--build-arg FRONTEND_COMMIT="$(FRONTEND_COMMIT)" \
-		--build-arg BACKEND_COMMIT="$(BACKEND_COMMIT)" \
-		-t "$(IMAGE_NAME):$(IMAGE_TAG)" \
-		-f "$(DOCKERFILE)" .
+image:
+	@./build-image
 
 .PHONY: info
 info:
-	@echo "Backend commit: $(BACKEND_COMMIT)"
-	@echo "Frontend commit: $(FRONTEND_COMMIT)"
+	@./build-image --info
