@@ -255,6 +255,8 @@ The paged KWIC path is designed for larger or slower queries and operates in one
 
 The important design constraint is that `multiprocessing.Pool` deadlocks when called from FastAPI's thread-pool-backed `BackgroundTasks`. Production mode avoids this by moving the query into a true separate process (Celery worker). Development mode disables multiprocessing and relies on `BackgroundTasks`, which enables native debugger support without a Redis dependency.
 
+A second constraint: pool children are forked from the Celery worker and inherit its signal handlers. Celery's SIGTERM handler only sets a shutdown flag and does not stop the process. So when a shard or result callback raised, `Pool.terminate()` could wait forever for busy children. KWIC and n-gram pools are therefore created through `api_swedeb/core/process_pool.py::create_shard_pool`, whose initializer restores default handling of SIGTERM, SIGINT and SIGQUIT in each child. `tests/regression/test_pool_terminate_regression.py` covers this.
+
 ### 5. Ticketed speeches flow
 
 The paged speeches path now uses the same ticket-service pattern as the other heavier async endpoints.
