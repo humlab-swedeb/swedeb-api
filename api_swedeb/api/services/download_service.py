@@ -322,7 +322,11 @@ class DownloadService:
         def _iter_speeches() -> Generator[tuple[SpeechMetadata, str], None, None]:
             for speech_id, text in search_service.get_speeches_text_batch(ordered_speech_ids):
                 yield (
-                    SpeechMetadata(speech_id=speech_id, speaker=resolved_names.get(speech_id, unknown), speech=resolved_speeches.get(speech_id, unknown)),
+                    SpeechMetadata(
+                        speech_id=speech_id,
+                        speaker=resolved_names.get(speech_id, unknown),
+                        speech=resolved_speeches.get(speech_id, unknown),
+                    ),
                     text,
                 )
 

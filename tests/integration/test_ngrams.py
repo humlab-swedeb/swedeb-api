@@ -1,6 +1,5 @@
 from typing import Any
 
-import pytest
 from ccc import Corpus
 
 from api_swedeb.api import params as cp
