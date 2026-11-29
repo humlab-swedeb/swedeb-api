@@ -135,7 +135,7 @@ async def get_ngrams_ticket_status(
 
 
 @router.get("/ngrams/page/{ticket_id}", response_model=None)
-async def get_ngrams_ticket_page(
+def get_ngrams_ticket_page(
     ticket_id: str,
     page: int = Query(1, ge=1, description="1-based page number"),
     page_size: int = Query(NGRAMS_DEFAULT_PAGE_SIZE, ge=1, description="Rows per page"),

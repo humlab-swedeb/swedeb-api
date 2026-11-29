@@ -197,16 +197,14 @@ class TestToolRouterEndpoints:
             expires_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
 
-        result = asyncio.run(
-            get_kwic_ticket_results(
-                ticket_id="ticket-1",
-                page=1,
-                page_size=50,
-                sort_by=None,
-                sort_order=SortOrder.asc,
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=MagicMock(),
-            )
+        result = get_kwic_ticket_results(
+            ticket_id="ticket-1",
+            page=1,
+            page_size=50,
+            sort_by=None,
+            sort_order=SortOrder.asc,
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=MagicMock(),
         )
 
         assert isinstance(result, JSONResponse)
@@ -222,16 +220,14 @@ class TestToolRouterEndpoints:
             expires_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
 
-        result = asyncio.run(
-            get_kwic_ticket_results(
-                ticket_id="ticket-1",
-                page=1,
-                page_size=50,
-                sort_by=None,
-                sort_order=SortOrder.asc,
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=MagicMock(),
-            )
+        result = get_kwic_ticket_results(
+            ticket_id="ticket-1",
+            page=1,
+            page_size=50,
+            sort_by=None,
+            sort_order=SortOrder.asc,
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=MagicMock(),
         )
 
         assert isinstance(result, JSONResponse)
@@ -251,16 +247,14 @@ class TestToolRouterEndpoints:
             kwic_list=[],
         )
 
-        result = asyncio.run(
-            get_kwic_ticket_results(
-                ticket_id="ticket-1",
-                page=1,
-                page_size=50,
-                sort_by=None,
-                sort_order=SortOrder.asc,
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=MagicMock(),
-            )
+        result = get_kwic_ticket_results(
+            ticket_id="ticket-1",
+            page=1,
+            page_size=50,
+            sort_by=None,
+            sort_order=SortOrder.asc,
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=MagicMock(),
         )
 
         assert isinstance(result, KWICPageResult)
@@ -272,16 +266,14 @@ class TestToolRouterEndpoints:
         kwic_ticket_service.get_page_result.side_effect = ResultStoreNotFound("missing")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_kwic_ticket_results(
-                    ticket_id="ticket-1",
-                    page=1,
-                    page_size=50,
-                    sort_by=None,
-                    sort_order=SortOrder.asc,
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=MagicMock(),
-                )
+            get_kwic_ticket_results(
+                ticket_id="ticket-1",
+                page=1,
+                page_size=50,
+                sort_by=None,
+                sort_order=SortOrder.asc,
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 404
@@ -291,16 +283,14 @@ class TestToolRouterEndpoints:
         kwic_ticket_service.get_page_result.side_effect = ValueError("Requested page is out of range")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_kwic_ticket_results(
-                    ticket_id="ticket-1",
-                    page=999,
-                    page_size=50,
-                    sort_by=None,
-                    sort_order=SortOrder.asc,
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=MagicMock(),
-                )
+            get_kwic_ticket_results(
+                ticket_id="ticket-1",
+                page=999,
+                page_size=50,
+                sort_by=None,
+                sort_order=SortOrder.asc,
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 400

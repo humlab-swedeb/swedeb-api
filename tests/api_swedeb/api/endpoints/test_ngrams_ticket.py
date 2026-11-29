@@ -334,16 +334,14 @@ class TestGetNgramsTicketStatus:
 
 class TestGetNgramsTicketPage:
     def _run_page(self, ticket_svc: MagicMock) -> object:
-        return asyncio.run(
-            get_ngrams_ticket_page(
-                ticket_id="t-1",
-                page=1,
-                page_size=50,
-                sort_by=None,
-                sort_order=MagicMock(),
-                ngrams_ticket_service=ticket_svc,
-                result_store=MagicMock(),
-            )
+        return get_ngrams_ticket_page(
+            ticket_id="t-1",
+            page=1,
+            page_size=50,
+            sort_by=None,
+            sort_order=MagicMock(),
+            ngrams_ticket_service=ticket_svc,
+            result_store=MagicMock(),
         )
 
     def _svc_with_result(self, result: object) -> MagicMock:
