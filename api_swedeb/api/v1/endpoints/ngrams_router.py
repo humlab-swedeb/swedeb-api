@@ -55,7 +55,7 @@ router = fastapi.APIRouter()
 
 
 @router.get("/ngrams/estimate", response_model=NGramsEstimateResult)
-async def estimate_ngrams_hits(
+def estimate_ngrams_hits(
     word: Annotated[str, Query(description="Single word to estimate hit count for")],
     commons: CommonParams,
     word_trends_service: WordTrendsService = Depends(get_word_trends_service),
@@ -79,7 +79,7 @@ async def estimate_ngrams_hits(
 
 
 @router.post("/ngrams/query", response_model=NGramsTicketAccepted, status_code=202)
-async def submit_ngrams_query(
+def submit_ngrams_query(
     request: NGramsQueryRequest,
     background_tasks: BackgroundTasks,
     ngrams_service: NGramsService = Depends(get_ngrams_service),
@@ -118,7 +118,7 @@ async def submit_ngrams_query(
 
 
 @router.get("/ngrams/status/{ticket_id}", response_model=NGramsTicketStatus)
-async def get_ngrams_ticket_status(
+def get_ngrams_ticket_status(
     ticket_id: str,
     response: Response,
     ngrams_ticket_service: NGramsTicketService = Depends(get_ngrams_ticket_service),
@@ -166,7 +166,7 @@ def get_ngrams_ticket_page(
 
 
 @router.post("/ngrams/archive/{ticket_id}", response_model=ArchivePrepareResponse, status_code=202)
-async def prepare_ngrams_archive(
+def prepare_ngrams_archive(
     ticket_id: str,
     request: Request,
     background_tasks: BackgroundTasks,
@@ -200,7 +200,7 @@ async def prepare_ngrams_archive(
 
 
 @router.post("/ngrams/speeches/archive/{ticket_id}", response_model=ArchivePrepareResponse, status_code=202)
-async def prepare_ngrams_speeches_archive(
+def prepare_ngrams_speeches_archive(
     ticket_id: str,
     request: Request,
     background_tasks: BackgroundTasks,

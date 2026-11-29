@@ -76,15 +76,13 @@ class TestToolRouterEndpoints:
         )()
         result_store = MagicMock(cleanup_interval_seconds=60)
 
-        result = asyncio.run(
-            submit_kwic_query(
-                request=request,
-                background_tasks=background_tasks,
-                kwic_service=MagicMock(),
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=result_store,
-                cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-            )
+        result = submit_kwic_query(
+            request=request,
+            background_tasks=background_tasks,
+            kwic_service=MagicMock(),
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=result_store,
+            cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
         )
 
         kwic_ticket_service.submit_query.assert_called_once_with(request, result_store)
@@ -106,15 +104,13 @@ class TestToolRouterEndpoints:
             patch("api_swedeb.api.v1.endpoints.kwic_router.ConfigValue.resolve", return_value=True),
             patch("api_swedeb.celery_app.celery_app.send_task") as send_task,
         ):
-            result = asyncio.run(
-                submit_kwic_query(
-                    request=request,
-                    background_tasks=background_tasks,
-                    kwic_service=MagicMock(),
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=result_store,
-                    cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-                )
+            result = submit_kwic_query(
+                request=request,
+                background_tasks=background_tasks,
+                kwic_service=MagicMock(),
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=result_store,
+                cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
             )
 
         assert result.ticket_id == "ticket-1"
@@ -138,15 +134,13 @@ class TestToolRouterEndpoints:
         result_store = MagicMock(cleanup_interval_seconds=45)
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                submit_kwic_query(
-                    request=request,
-                    background_tasks=background_tasks,
-                    kwic_service=MagicMock(),
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=result_store,
-                    cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
-                )
+            submit_kwic_query(
+                request=request,
+                background_tasks=background_tasks,
+                kwic_service=MagicMock(),
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=result_store,
+                cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
             )
 
         assert excinfo.value.status_code == 429
@@ -161,13 +155,11 @@ class TestToolRouterEndpoints:
             expires_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
 
-        result = asyncio.run(
-            get_kwic_ticket_status(
-                ticket_id="ticket-1",
-                response=MagicMock(headers={}),
-                kwic_ticket_service=kwic_ticket_service,
-                result_store=MagicMock(),
-            )
+        result = get_kwic_ticket_status(
+            ticket_id="ticket-1",
+            response=MagicMock(headers={}),
+            kwic_ticket_service=kwic_ticket_service,
+            result_store=MagicMock(),
         )
 
         assert result.status == "ready"
@@ -178,13 +170,11 @@ class TestToolRouterEndpoints:
         kwic_ticket_service.get_status.side_effect = ResultStoreNotFound("missing")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_kwic_ticket_status(
-                    ticket_id="ticket-1",
-                    response=MagicMock(headers={}),
-                    kwic_ticket_service=kwic_ticket_service,
-                    result_store=MagicMock(),
-                )
+            get_kwic_ticket_status(
+                ticket_id="ticket-1",
+                response=MagicMock(headers={}),
+                kwic_ticket_service=kwic_ticket_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 404
@@ -304,13 +294,11 @@ class TestToolRouterEndpoints:
             index=pd.Index([1970, 1971], name="year"),
         )
 
-        result = asyncio.run(
-            get_word_trends_result(
-                search="jobb,skatt",
-                commons=commons,
-                normalize=True,
-                word_trends_service=service,
-            )
+        result = get_word_trends_result(
+            search="jobb,skatt",
+            commons=commons,
+            normalize=True,
+            word_trends_service=service,
         )
 
         commons.get_filter_opts.assert_called_once_with(include_year=True)
@@ -326,7 +314,7 @@ class TestToolRouterEndpoints:
         service = MagicMock()
         service.get_search_hits.return_value = ["first", "second", "third"]
 
-        result = asyncio.run(get_word_hits(search="jobb", n_hits=3, word_trends_service=service))
+        result = get_word_hits(search="jobb", n_hits=3, word_trends_service=service)
 
         service.get_search_hits.assert_called_once_with(search="jobb", n_hits=3)
         assert result.hit_list == ["third", "second", "first"]
@@ -428,14 +416,12 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service = MagicMock()
         wt_service.submit_query.return_value = self._make_accepted()
 
-        result = asyncio.run(
-            submit_word_trend_speeches_query(
-                request=request,
-                background_tasks=background_tasks,
-                word_trends_service=MagicMock(),
-                wt_speeches_ticket_service=wt_service,
-                result_store=MagicMock(),
-            )
+        result = submit_word_trend_speeches_query(
+            request=request,
+            background_tasks=background_tasks,
+            word_trends_service=MagicMock(),
+            wt_speeches_ticket_service=wt_service,
+            result_store=MagicMock(),
         )
 
         wt_service.submit_query.assert_called_once()
@@ -453,14 +439,12 @@ class TestWordTrendSpeechesTicketEndpoints:
             patch("api_swedeb.celery_app.celery_app.send_task") as send_task,
         ):
             mock_config.return_value.resolve.return_value = True
-            result = asyncio.run(
-                submit_word_trend_speeches_query(
-                    request=request,
-                    background_tasks=background_tasks,
-                    word_trends_service=MagicMock(),
-                    wt_speeches_ticket_service=wt_service,
-                    result_store=MagicMock(),
-                )
+            result = submit_word_trend_speeches_query(
+                request=request,
+                background_tasks=background_tasks,
+                word_trends_service=MagicMock(),
+                wt_speeches_ticket_service=wt_service,
+                result_store=MagicMock(),
             )
 
         assert result.ticket_id == "wt-ticket-1"
@@ -477,14 +461,12 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service.submit_query.side_effect = ResultStorePendingLimitError("Too many pending jobs")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                submit_word_trend_speeches_query(
-                    request=request,
-                    background_tasks=BackgroundTasks(),
-                    word_trends_service=MagicMock(),
-                    wt_speeches_ticket_service=wt_service,
-                    result_store=MagicMock(),
-                )
+            submit_word_trend_speeches_query(
+                request=request,
+                background_tasks=BackgroundTasks(),
+                word_trends_service=MagicMock(),
+                wt_speeches_ticket_service=wt_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 429
@@ -495,13 +477,11 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service = MagicMock()
         wt_service.get_status.return_value = self._make_status(status="ready", total_hits=100)
 
-        result = asyncio.run(
-            get_word_trend_speeches_status(
-                ticket_id="wt-ticket-1",
-                response=MagicMock(headers={}),
-                wt_speeches_ticket_service=wt_service,
-                result_store=MagicMock(),
-            )
+        result = get_word_trend_speeches_status(
+            ticket_id="wt-ticket-1",
+            response=MagicMock(headers={}),
+            wt_speeches_ticket_service=wt_service,
+            result_store=MagicMock(),
         )
 
         assert result.status == "ready"
@@ -512,13 +492,11 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service.get_status.side_effect = ResultStoreNotFound("not found")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_word_trend_speeches_status(
-                    ticket_id="wt-ticket-1",
-                    response=MagicMock(headers={}),
-                    wt_speeches_ticket_service=wt_service,
-                    result_store=MagicMock(),
-                )
+            get_word_trend_speeches_status(
+                ticket_id="wt-ticket-1",
+                response=MagicMock(headers={}),
+                wt_speeches_ticket_service=wt_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 404
@@ -529,16 +507,14 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service = MagicMock()
         wt_service.get_page_result.return_value = self._make_status(status="pending", total_hits=0)
 
-        result = asyncio.run(
-            get_word_trend_speeches_page(
-                ticket_id="wt-ticket-1",
-                page=1,
-                page_size=50,
-                sort_by=None,
-                sort_order=SortOrder.asc,
-                wt_speeches_ticket_service=wt_service,
-                result_store=MagicMock(),
-            )
+        result = get_word_trend_speeches_page(
+            ticket_id="wt-ticket-1",
+            page=1,
+            page_size=50,
+            sort_by=None,
+            sort_order=SortOrder.asc,
+            wt_speeches_ticket_service=wt_service,
+            result_store=MagicMock(),
         )
 
         assert isinstance(result, JSONResponse)
@@ -555,16 +531,14 @@ class TestWordTrendSpeechesTicketEndpoints:
             expires_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
 
-        result = asyncio.run(
-            get_word_trend_speeches_page(
-                ticket_id="wt-ticket-1",
-                page=1,
-                page_size=50,
-                sort_by=None,
-                sort_order=SortOrder.asc,
-                wt_speeches_ticket_service=wt_service,
-                result_store=MagicMock(),
-            )
+        result = get_word_trend_speeches_page(
+            ticket_id="wt-ticket-1",
+            page=1,
+            page_size=50,
+            sort_by=None,
+            sort_order=SortOrder.asc,
+            wt_speeches_ticket_service=wt_service,
+            result_store=MagicMock(),
         )
 
         assert isinstance(result, JSONResponse)
@@ -576,16 +550,14 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service = MagicMock()
         wt_service.get_page_result.return_value = self._make_page_result()
 
-        result = asyncio.run(
-            get_word_trend_speeches_page(
-                ticket_id="wt-ticket-1",
-                page=1,
-                page_size=50,
-                sort_by=WordTrendSpeechesTicketSortBy.year,
-                sort_order=SortOrder.desc,
-                wt_speeches_ticket_service=wt_service,
-                result_store=MagicMock(),
-            )
+        result = get_word_trend_speeches_page(
+            ticket_id="wt-ticket-1",
+            page=1,
+            page_size=50,
+            sort_by=WordTrendSpeechesTicketSortBy.year,
+            sort_order=SortOrder.desc,
+            wt_speeches_ticket_service=wt_service,
+            result_store=MagicMock(),
         )
 
         assert isinstance(result, WordTrendSpeechesPageResult)
@@ -597,16 +569,14 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service.get_page_result.side_effect = ResultStoreNotFound("missing")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_word_trend_speeches_page(
-                    ticket_id="wt-ticket-1",
-                    page=1,
-                    page_size=50,
-                    sort_by=None,
-                    sort_order=SortOrder.asc,
-                    wt_speeches_ticket_service=wt_service,
-                    result_store=MagicMock(),
-                )
+            get_word_trend_speeches_page(
+                ticket_id="wt-ticket-1",
+                page=1,
+                page_size=50,
+                sort_by=None,
+                sort_order=SortOrder.asc,
+                wt_speeches_ticket_service=wt_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 404
@@ -616,16 +586,14 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service.get_page_result.side_effect = ValueError("Requested page is out of range")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                get_word_trend_speeches_page(
-                    ticket_id="wt-ticket-1",
-                    page=999,
-                    page_size=50,
-                    sort_by=None,
-                    sort_order=SortOrder.asc,
-                    wt_speeches_ticket_service=wt_service,
-                    result_store=MagicMock(),
-                )
+            get_word_trend_speeches_page(
+                ticket_id="wt-ticket-1",
+                page=999,
+                page_size=50,
+                sort_by=None,
+                sort_order=SortOrder.asc,
+                wt_speeches_ticket_service=wt_service,
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 400
@@ -641,15 +609,13 @@ class TestWordTrendSpeechesTicketEndpoints:
         result_store = MagicMock()
         result_store.require_ticket.return_value = MagicMock(manifest_meta=None, query_meta=None)
 
-        result = asyncio.run(
-            download_word_trend_speeches(
-                ticket_id="wt-ticket-1",
-                file_format=DownloadFormat.csv,
-                wt_speeches_ticket_service=wt_service,
-                download_service=download_service,
-                result_store=result_store,
-                metadata_service=MagicMock(),
-            )
+        result = download_word_trend_speeches(
+            ticket_id="wt-ticket-1",
+            file_format=DownloadFormat.csv,
+            wt_speeches_ticket_service=wt_service,
+            download_service=download_service,
+            result_store=result_store,
+            metadata_service=MagicMock(),
         )
 
         body = asyncio.run(_collect_streaming_response(result))
@@ -674,15 +640,13 @@ class TestWordTrendSpeechesTicketEndpoints:
         result_store = MagicMock()
         result_store.require_ticket.return_value = MagicMock(manifest_meta=None, query_meta=None)
 
-        result = asyncio.run(
-            download_word_trend_speeches(
-                ticket_id="wt-ticket-1",
-                file_format=DownloadFormat.json,
-                wt_speeches_ticket_service=wt_service,
-                download_service=download_service,
-                result_store=result_store,
-                metadata_service=MagicMock(),
-            )
+        result = download_word_trend_speeches(
+            ticket_id="wt-ticket-1",
+            file_format=DownloadFormat.json,
+            wt_speeches_ticket_service=wt_service,
+            download_service=download_service,
+            result_store=result_store,
+            metadata_service=MagicMock(),
         )
 
         body = asyncio.run(_collect_streaming_response(result))
@@ -702,14 +666,12 @@ class TestWordTrendSpeechesTicketEndpoints:
         wt_service.get_full_artifact.side_effect = ResultStoreNotFound("missing")
 
         with pytest.raises(HTTPException) as excinfo:
-            asyncio.run(
-                download_word_trend_speeches(
-                    ticket_id="wt-ticket-1",
-                    file_format=DownloadFormat.csv,
-                    wt_speeches_ticket_service=wt_service,
-                    download_service=MagicMock(),
-                    result_store=MagicMock(),
-                )
+            download_word_trend_speeches(
+                ticket_id="wt-ticket-1",
+                file_format=DownloadFormat.csv,
+                wt_speeches_ticket_service=wt_service,
+                download_service=MagicMock(),
+                result_store=MagicMock(),
             )
 
         assert excinfo.value.status_code == 404
@@ -723,14 +685,12 @@ class TestWordTrendSpeechesTicketEndpoints:
         result_store.require_ticket.side_effect = RuntimeError("store unavailable")
 
         with pytest.raises(RuntimeError, match="store unavailable"):
-            asyncio.run(
-                download_word_trend_speeches(
-                    ticket_id="wt-ticket-1",
-                    file_format=DownloadFormat.csv,
-                    wt_speeches_ticket_service=wt_service,
-                    download_service=MagicMock(),
-                    result_store=result_store,
-                )
+            download_word_trend_speeches(
+                ticket_id="wt-ticket-1",
+                file_format=DownloadFormat.csv,
+                wt_speeches_ticket_service=wt_service,
+                download_service=MagicMock(),
+                result_store=result_store,
             )
 
     def test_download_kwic_ticket_returns_zip_with_json_file(self):

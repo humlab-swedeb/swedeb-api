@@ -60,7 +60,7 @@ router = fastapi.APIRouter()
 
 
 @router.get("/word_trends/{search}", response_model=WordTrendsResult)
-async def get_word_trends_result(
+def get_word_trends_result(
     search: str,
     commons: CommonParams,
     normalize: bool = Query(False, description="Normalize counts by total number of tokens per year"),
@@ -76,7 +76,7 @@ async def get_word_trends_result(
 
 
 @router.post("/word_trend_speeches/query", response_model=WordTrendSpeechesTicketAccepted, status_code=202)
-async def submit_word_trend_speeches_query(
+def submit_word_trend_speeches_query(
     request: WordTrendSpeechesQueryRequest,
     background_tasks: BackgroundTasks,
     word_trends_service: WordTrendsService = Depends(get_word_trends_service),
@@ -116,7 +116,7 @@ async def submit_word_trend_speeches_query(
 
 
 @router.get("/word_trend_speeches/status/{ticket_id}", response_model=WordTrendSpeechesTicketStatus)
-async def get_word_trend_speeches_status(
+def get_word_trend_speeches_status(
     ticket_id: str,
     response: Response,
     wt_speeches_ticket_service: WordTrendSpeechesTicketService = Depends(get_word_trend_speeches_ticket_service),
@@ -136,7 +136,7 @@ async def get_word_trend_speeches_status(
     "/word_trend_speeches/page/{ticket_id}",
     response_model=WordTrendSpeechesPageResult | WordTrendSpeechesTicketStatus,
 )
-async def get_word_trend_speeches_page(
+def get_word_trend_speeches_page(
     ticket_id: str,
     page: int = Query(1, description="1-based page number"),
     page_size: int = Query(WT_DEFAULT_PAGE_SIZE, description="Number of rows to return"),
@@ -175,7 +175,7 @@ async def get_word_trend_speeches_page(
 
 
 @router.get("/word_trend_speeches/download/{ticket_id}")
-async def download_word_trend_speeches(
+def download_word_trend_speeches(
     ticket_id: str,
     file_format: DownloadFormat = Query(DownloadFormat.csv, alias="format", description="Download format: csv or json"),
     wt_speeches_ticket_service: WordTrendSpeechesTicketService = Depends(get_word_trend_speeches_ticket_service),
@@ -223,7 +223,7 @@ async def download_word_trend_speeches(
 
 
 @router.get("/word_trend_speeches/archive/{ticket_id}")
-async def download_word_trend_speeches_archive(
+def download_word_trend_speeches_archive(
     ticket_id: str,
     download_service: DownloadService = Depends(get_download_service),
     result_store: ResultStore = Depends(get_result_store),
@@ -250,7 +250,7 @@ async def download_word_trend_speeches_archive(
     status_code=202,
     summary="Prepare a bulk archive from a word trend speeches ticket",
 )
-async def prepare_word_trend_speeches_bulk_archive(
+def prepare_word_trend_speeches_bulk_archive(
     ticket_id: str,
     request: Request,
     background_tasks: BackgroundTasks,
@@ -299,7 +299,7 @@ async def prepare_word_trend_speeches_bulk_archive(
     response_model=ArchiveTicketStatus,
     summary="Poll the status of a word trend speeches bulk archive ticket",
 )
-async def get_word_trend_speeches_archive_status(
+def get_word_trend_speeches_archive_status(
     archive_ticket_id: str,
     response: Response,
     archive_ticket_service: ArchiveTicketService = Depends(get_archive_ticket_service),
@@ -318,7 +318,7 @@ async def get_word_trend_speeches_archive_status(
     "/word_trend_speeches/archive/download/{archive_ticket_id}",
     summary="Download a ready word trend speeches bulk archive",
 )
-async def download_word_trend_speeches_bulk_archive(
+def download_word_trend_speeches_bulk_archive(
     archive_ticket_id: str,
     archive_ticket_service: ArchiveTicketService = Depends(get_archive_ticket_service),
     result_store: ResultStore = Depends(get_result_store),
@@ -331,7 +331,7 @@ async def download_word_trend_speeches_bulk_archive(
 
 
 @router.get("/word_trend_hits/{search}", response_model=SearchHits)
-async def get_word_hits(
+def get_word_hits(
     search: str,
     n_hits: int = Query(5, description="Number of hits to return"),
     word_trends_service: WordTrendsService = Depends(get_word_trends_service),
