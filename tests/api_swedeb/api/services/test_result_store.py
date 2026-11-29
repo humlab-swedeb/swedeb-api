@@ -420,6 +420,69 @@ def test_result_store_evicts_oldest_artifact_cache_entry_when_limit_is_exceeded(
         asyncio.run(store.shutdown())
 
 
+def _cache_store(tmp_path, **kwargs) -> ResultStore:
+    return ResultStore(
+        root_dir=tmp_path,
+        result_ttl_seconds=600,
+        cleanup_interval_seconds=0,
+        max_artifact_bytes=1_000_000,
+        max_pending_jobs=4,
+        max_page_size=200,
+        **kwargs,
+    )
+
+
+def _frame(label: str) -> pd.DataFrame:
+    return pd.DataFrame({"ngram": [f"{label} {index}" for index in range(100)], "window_count": range(100)})
+
+
+def _frame_bytes(frame: pd.DataFrame) -> int:
+    return int(frame.memory_usage(deep=True).sum())
+
+
+def test_result_store_artifact_cache_drops_superseded_versions_of_a_ticket(tmp_path) -> None:
+    store = _cache_store(tmp_path)
+
+    with store._lock:
+        store._cache_artifact_locked("t", 1, _frame("a"))
+        store._cache_artifact_locked("other", 1, _frame("b"))
+        store._cache_artifact_locked("t", 2, _frame("c"))
+
+    assert list(store._artifact_cache.keys()) == [("other", 1), ("t", 2)]
+    assert set(store._artifact_cache_sizes) == {("other", 1), ("t", 2)}
+
+
+def test_result_store_artifact_cache_evicts_oldest_when_byte_limit_is_exceeded(tmp_path) -> None:
+    frames = [_frame("a"), _frame("b"), _frame("c")]
+    limit = _frame_bytes(frames[0]) + _frame_bytes(frames[1]) + 1
+    store = _cache_store(tmp_path, artifact_cache_max_bytes=limit)
+
+    with store._lock:
+        for index, frame in enumerate(frames):
+            store._cache_artifact_locked(f"t-{index}", 0, frame)
+
+    assert list(store._artifact_cache.keys()) == [("t-1", 0), ("t-2", 0)]
+    assert sum(store._artifact_cache_sizes.values()) <= limit
+
+
+def test_result_store_artifact_cache_skips_artifact_larger_than_byte_limit(tmp_path) -> None:
+    small, large = _frame("a"), pd.concat([_frame("b")] * 10, ignore_index=True)
+    store = _cache_store(tmp_path, artifact_cache_max_bytes=_frame_bytes(small) + 1)
+
+    with store._lock:
+        store._cache_artifact_locked("small", 0, small)
+        store._cache_artifact_locked("large", 0, large)
+
+    assert list(store._artifact_cache.keys()) == [("small", 0)]
+    assert list(store._artifact_cache_sizes) == [("small", 0)]
+
+
+def test_result_store_reads_artifact_cache_max_bytes_from_config() -> None:
+    store = ResultStore.from_config()
+
+    assert store.artifact_cache_max_bytes == 4294967296
+
+
 def test_result_store_evicts_oldest_sorted_positions_cache_entry_when_limit_is_exceeded(tmp_path) -> None:
     store = ResultStore(
         root_dir=tmp_path,

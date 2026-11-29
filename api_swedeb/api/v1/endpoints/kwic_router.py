@@ -1,8 +1,10 @@
 """KWIC (Key Word in Context) endpoints."""
 
+import asyncio
 from typing import Annotated
 
 import fastapi
+import pandas as pd
 from fastapi import BackgroundTasks, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -51,7 +53,7 @@ router = fastapi.APIRouter()
 
 
 @router.get("/kwic/estimate", response_model=KWICEstimateResult)
-async def estimate_kwic_hits(
+def estimate_kwic_hits(
     word: Annotated[str, Query(description="Word to estimate hit count for")],
     commons: CommonParams,
     word_trends_service: WordTrendsService = Depends(get_word_trends_service),
@@ -71,7 +73,7 @@ async def estimate_kwic_hits(
 
 
 @router.post("/kwic/query", response_model=KWICTicketAccepted, status_code=202)
-async def submit_kwic_query(
+def submit_kwic_query(
     request: KWICQueryRequest,
     background_tasks: BackgroundTasks,
     kwic_service: KWICService = Depends(get_kwic_service),
@@ -112,7 +114,7 @@ async def submit_kwic_query(
 
 
 @router.get("/kwic/status/{ticket_id}", response_model=KWICTicketStatus)
-async def get_kwic_ticket_status(
+def get_kwic_ticket_status(
     ticket_id: str,
     response: Response,
     kwic_ticket_service: KWICTicketService = Depends(get_kwic_ticket_service),
@@ -165,6 +167,12 @@ def get_kwic_ticket_results(
     return result
 
 
+def _serialize_kwic_download(data: pd.DataFrame, file_format: DownloadFormat) -> bytes:
+    if file_format is DownloadFormat.csv:
+        return data.to_csv(index=False).encode("utf-8")
+    return data.to_json(orient="records", force_ascii=False).encode("utf-8")
+
+
 @router.get("/kwic/download/{ticket_id}")
 async def download_kwic_ticket(
     ticket_id: str,
@@ -184,10 +192,7 @@ async def download_kwic_ticket(
 
     inner_filename = f"kwic_{ticket_id}.{file_format.value}"
 
-    if file_format is DownloadFormat.csv:
-        content = data.to_csv(index=False).encode("utf-8")
-    else:
-        content = data.to_json(orient="records", force_ascii=False).encode("utf-8")
+    content = await asyncio.to_thread(_serialize_kwic_download, data, file_format)
 
     ticket_expires_at = getattr(ticket, "expires_at", None)
     manifest = download_service.build_download_manifest(
@@ -221,7 +226,7 @@ async def download_kwic_ticket(
     status_code=202,
     summary="Prepare a bulk archive from a KWIC ticket",
 )
-async def prepare_kwic_bulk_archive(
+def prepare_kwic_bulk_archive(
     ticket_id: str,
     request: fastapi.Request,
     background_tasks: BackgroundTasks,
