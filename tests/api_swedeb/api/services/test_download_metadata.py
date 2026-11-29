@@ -1,12 +1,23 @@
 """Unit tests for download metadata generation and rendering."""
 
+from typing import Any
+from unittest.mock import MagicMock
+
 import pytest
 
 from api_swedeb.api.services.download_metadata import (
     DownloadMetadata,
     DownloadMetadataBuilder,
     DownloadMetadataRenderer,
+    build_metadata_text_from_query_meta,
 )
+
+_RESOLVERS = [
+    ("_resolve_speakers", ["i000"]),
+    ("_resolve_parties", [1]),
+    ("_resolve_genders", [1]),
+    ("_resolve_chambers", [1]),
+]
 
 
 class TestDownloadMetadataRenderer:
@@ -126,6 +137,26 @@ class TestDownloadMetadataBuilder:
         assert metadata.to_year == 2020
         assert metadata.search_text == "test"
 
+    @pytest.mark.parametrize("resolver, ids", _RESOLVERS)
+    @pytest.mark.parametrize("error", [ValueError("no mapping"), KeyError("table")])
+    def test_resolver_falls_back_to_alla_when_mapping_lookup_fails(
+        self, resolver: str, ids: list[Any], error: Exception
+    ) -> None:
+        metadata_service = MagicMock()
+        metadata_service.metadata.get_mapping.side_effect = error
+        builder = DownloadMetadataBuilder(metadata_service=metadata_service)
+
+        assert getattr(builder, resolver)(ids) == "Alla"
+
+    @pytest.mark.parametrize("resolver, ids", _RESOLVERS)
+    def test_resolver_does_not_hide_unexpected_errors(self, resolver: str, ids: list[Any]) -> None:
+        metadata_service = MagicMock()
+        metadata_service.metadata.get_mapping.side_effect = RuntimeError("bug")
+        builder = DownloadMetadataBuilder(metadata_service=metadata_service)
+
+        with pytest.raises(RuntimeError, match="bug"):
+            getattr(builder, resolver)(ids)
+
     def test_build_with_empty_filters(self) -> None:
         """Test builder with empty/None filters."""
         builder = DownloadMetadataBuilder(metadata_service=None)
@@ -224,3 +255,39 @@ class TestDownloadMetadataIntegration:
         # Sökord line should not be present
         search_lines = [line for line in lines if line.startswith("Sökord:")]
         assert len(search_lines) == 0
+
+
+class TestBuildMetadataTextFromQueryMeta:
+    """Test the shared metadata text builder used by ticket-backed downloads."""
+
+    def test_returns_text_for_valid_query_meta(self) -> None:
+        text = build_metadata_text_from_query_meta(
+            {"search": "klimat", "filters": {"year": {"low": 2000, "high": 2010}}}, metadata_service=None
+        )
+
+        assert text is not None
+        assert "Sökord: klimat" in text
+        assert "Årsintervall: 2000 - 2010" in text
+
+    def test_returns_none_for_empty_query_meta(self) -> None:
+        assert build_metadata_text_from_query_meta(None, metadata_service=None) is None
+
+    def test_returns_none_for_malformed_query_meta(self) -> None:
+        assert build_metadata_text_from_query_meta({"filters": ["not", "a", "dict"]}, metadata_service=None) is None
+
+    @pytest.mark.parametrize("error", [KeyError("chamber_abbrev"), AttributeError("str")])
+    def test_chambers_fall_back_to_alla_when_chamber_table_is_unusable(self, error: Exception) -> None:
+        metadata_service = MagicMock()
+        metadata_service.get_chamber_meta.side_effect = error
+
+        text = build_metadata_text_from_query_meta({"filters": {"chamber_abbrev": ["ek"]}}, metadata_service)
+
+        assert text is not None
+        assert "Valda kammare: Alla" in text
+
+    def test_does_not_hide_unexpected_errors(self) -> None:
+        metadata_service = MagicMock()
+        metadata_service.get_chamber_meta.side_effect = RuntimeError("bug")
+
+        with pytest.raises(RuntimeError, match="bug"):
+            build_metadata_text_from_query_meta({"filters": {"chamber_abbrev": ["ek"]}}, metadata_service)
