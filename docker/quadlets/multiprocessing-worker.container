@@ -8,9 +8,9 @@ BindsTo=redis.service
 PartOf=redis.service
 
 [Container]
-Image=ghcr.io/humlab-swedeb/swedeb-api:staging
-ContainerName=swedeb-multiprocessing-worker-staging
-Network=swedeb-staging-app.network
+Image=localhost/swedeb-api:staging
+ContainerName=swedeb-multiprocessing-worker
+Network=swedeb-app.network
 
 # Mount same data volumes as the API container
 Volume=%h/data/v1.4.1:/data:ro
@@ -23,6 +23,10 @@ Volume=swedeb-kwic-cache:/tmp/swedeb-kwic-cache:rw
 # Dedicated solo worker for tasks that need their own multiprocessing pool.
 # Queue name must stay aligned with config.yml celery.multiprocessing_queue.
 Exec=celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
+
+# Run an init process as PID 1. Without it Celery is PID 1 and never reaps orphaned
+# processes (for example shells started by CQP in pool children), which pile up as zombies.
+RunInit=true
 
 Environment=SWEDEB_CONFIG_PATH=/app/config/config.yml
 EnvironmentFile=%h/configuration/secrets/.env

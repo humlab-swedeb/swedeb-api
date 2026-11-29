@@ -1,7 +1,7 @@
-# configuration/quadlets/swedeb-staging-app.container
+# configuration/quadlets/swedeb-app.container
 
 [Unit]
-Description=Swedeb Staging API Service
+Description=Swedeb API Service
 Requires=redis.service
 After=redis.service
 BindsTo=redis.service
@@ -11,16 +11,16 @@ PartOf=redis.service
 # --- Static Structural Configuration ---
 
 # Image and tag are hard-coded for reliability.
-Image=ghcr.io/humlab-swedeb/swedeb-api:staging
+Image=localhost/swedeb-api:staging
 
 # Container name is static. The dynamic name from .env is for the app's internal use.
-ContainerName=swedeb-api-staging
+ContainerName=swedeb-api
 
 # Connect to the isolated network.
-Network=swedeb-staging-app.network
+Network=swedeb-app.network
 
 # Ports MUST be hard-coded. This maps host port 8098 to container port 8098.
-PublishPort=127.0.0.1:8098:8098
+PublishPort=127.0.0.1:8198:8092
 
 # Volume paths MUST be hard-coded and absolute.
 # We use the %h specifier to correctly point to /srv/swedeb_staging.

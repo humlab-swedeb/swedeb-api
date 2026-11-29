@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import time
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
@@ -121,7 +122,8 @@ class NGramsTicketService:
         """Run the n-gram query and write the result artifact.
 
         Phase 3 (multiprocess): uses ``execute_ngrams_multiprocess`` with a running
-        aggregate written as ``current_aggregate.feather`` after each shard.
+        aggregate written as ``current_aggregate.feather`` after the first shard and then at
+        most once per ``ngrams.partial_write_interval_seconds``.
         Single-process fallback (Celery disabled): writes directly to READY.
         """
         logger.info(f"Starting execute_ticket for ngrams ticket {ticket_id}")
@@ -146,6 +148,12 @@ class NGramsTicketService:
             # from imap_unordered does not affect the count.
             local_shards_complete: list[int] = [0]
             local_shards_total: list[int] = [0]
+            # Rewriting the partial aggregate costs time proportional to its size, so it is
+            # written at most once per interval. The final result is always written below.
+            partial_write_interval: float = float(
+                ConfigValue("ngrams.partial_write_interval_seconds", default=5).resolve()
+            )
+            last_partial_write: list[float | None] = [None]
 
             def on_shards_total(n: int) -> None:
                 is_multiprocess[0] = True
@@ -164,12 +172,18 @@ class NGramsTicketService:
                     else local_shards_complete[0]
                 )
                 shards_total = local_shards_total[0]
+                if (
+                    last_partial_write[0] is not None
+                    and time.monotonic() - last_partial_write[0] < partial_write_interval
+                ):
+                    return
                 result_store.store_ngrams_aggregate(
                     ticket_id,
                     df=running_aggregate[0],
                     shards_complete=shards_complete,
                     shards_total=shards_total,
                 )
+                last_partial_write[0] = time.monotonic()
                 if result_store.ticket_state_store is not None:
                     result_store.ticket_state_store.increment_aggregate_version(ticket_id)
 
