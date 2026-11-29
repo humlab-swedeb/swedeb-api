@@ -2,7 +2,6 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
-import pytest
 
 from api_swedeb.api.services.kwic_ticket_service import KWICTicketService
 from api_swedeb.api.services.result_store import ResultStore
@@ -34,7 +33,7 @@ def test_kwic_service_with_merge(tmp_path):
                 "speech_id": "i-1",
                 "wiki_id": "Q1",
             },
-                        {
+            {
                 "left_word": "left later",
                 "node_word": "demokrati",
                 "right_word": "right later",
@@ -75,7 +74,7 @@ def test_kwic_service_with_merge(tmp_path):
                 result_store=store,
             )
 
-        #ready = store.require_ticket(ticket.ticket_id)
+        # ready = store.require_ticket(ticket.ticket_id)
         artifact = store.load_artifact(ticket.ticket_id)
         assert artifact is not None
         speech_ids = artifact['speech_id'].tolist()
@@ -84,4 +83,3 @@ def test_kwic_service_with_merge(tmp_path):
         assert 'i-2' in speech_ids
     finally:
         asyncio.run(store.shutdown())
-

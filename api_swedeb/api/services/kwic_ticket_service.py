@@ -161,7 +161,7 @@ class KWICTicketService:
             logger.debug(f"Converting to API frame for ticket {ticket_id}")
 
             if request.merge_speeches:
-                data = data.drop_duplicates(subset = ['speech_id'])
+                data = data.drop_duplicates(subset=['speech_id'])
 
             if is_multiprocess[0]:
                 # Shards have been written; merge from disk and transition to READY
