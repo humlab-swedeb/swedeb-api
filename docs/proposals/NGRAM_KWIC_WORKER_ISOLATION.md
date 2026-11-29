@@ -10,7 +10,7 @@
 
 A single N-gram search can block KWIC for days. On 2026-11-28 the production worker had been stuck for 8.5 days, with 66 tickets waiting behind it.
 
-The cause of the hang is now confirmed and reproduced. An exception inside `with multiprocessing.Pool(...)`, raised by a shard or a result callback, makes the pool call `terminate()`. The pool children inherited Celery's SIGTERM handler, which does not exit the process, so `terminate()` waits forever. See Root cause below. A small code fix stops this, and it should ship first, on its own.
+The cause of the hang is now confirmed and reproduced. An exception inside `with multiprocessing.Pool(...)`, raised by a shard or a result callback, makes the pool call `terminate()`. The pool children inherited Celery's SIGTERM handler, which does not exit the process, so `terminate()` waits forever. See Root cause below. A small code fix for this was merged into `dev` in #405, and should be deployed ahead of the rest of this proposal.
 
 The code also shows four causes that turn this hang, or any long task, into an outage:
 
@@ -228,7 +228,7 @@ sequenceDiagram
 
 ### Immediate fix for the hang
 
-Status: implemented on branch `fix/ngram-kwic-pool-hang` (not yet merged). Ship this before the containment work. It is small, and it does not depend on any other change.
+Status: merged into `dev` in #405 on 2026-11-29. Not yet deployed to production; it reaches production through the `test`, `staging` and `main` promotions. It does not depend on the containment work.
 
 1. **Restore default signal handling in pool children.** `api_swedeb/core/process_pool.py` adds `create_shard_pool`, which creates the pool with an `initializer` that resets SIGTERM, SIGINT and SIGQUIT to their defaults. `execute_ngrams_multiprocess` and `execute_kwic_multiprocess` use it. `terminate()` now stops busy children, and the exception reaches the ticket service, which logs it and marks the ticket as failed. Starting children with `spawn` or `forkserver` (step 8 below) also prevents the inheritance, and is the longer-term form of this fix.
 2. **Regression tests.** `tests/regression/test_pool_terminate_regression.py` installs a SIGTERM handler that swallows the signal, as Celery's does. It then raises from `on_shard_complete` while other shards are still busy, for both N-gram and KWIC, and checks that the call raises within 60 s. Without the fix, both cases hang until the timeout. With it, each finishes in about 1 s.
@@ -350,7 +350,7 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 
 ## Recommended Delivery Order
 
-1. Immediate fix: default signal handling in pool children, and regression tests (implemented on `fix/ngram-kwic-pool-hang`). Deploy it, then restart the production worker.
+1. Immediate fix: default signal handling in pool children, and regression tests (merged into `dev` in #405). Promote and deploy it, then restart the production worker.
 2. Containment: separate queues and workers, prefetch of one, process cap, time limits, `ProcessPoolExecutor`, and the handler change.
 3. Hit limit at submit time, once the threshold is chosen.
 4. Measure queue wait, task duration, CPU, memory and process counts under representative load.
@@ -367,4 +367,4 @@ Faster compute makes long tasks less common but does not bound them. A frequent 
 
 ## Final Recommendation
 
-Ship the hang fix now, as its own small change. It removes the confirmed cause of the multi-day outages. Then approve the short-term containment as one change: isolation, process cap, time limits, pool-failure handling, a size limit, and moving blocking handlers off the event loop. Isolation alone would protect KWIC but still leave N-gram tickets that never finish, and it would not help API requests that wait on the event loop. Decide on fair N-gram scheduling after measuring the contained system.
+Deploy the hang fix (#405, merged into `dev`) now. It removes the confirmed cause of the multi-day outages. Then approve the short-term containment as one change: isolation, process cap, time limits, pool-failure handling, a size limit, and moving blocking handlers off the event loop. Isolation alone would protect KWIC but still leave N-gram tickets that never finish, and it would not help API requests that wait on the event loop. Decide on fair N-gram scheduling after measuring the contained system.
