@@ -22,6 +22,13 @@
 #                          comments and blank lines; a missing quadlet must be installed first
 #   6. make restart        restarts the API and the workers (not Redis)
 #   7. make verify         checks containers, image, API and the pool workers' init process
+#
+# Quadlets are versioned on the host in $(QUADLET_SOURCE_DIR) (a local git repository) and
+# installed from there:
+#   make fetch-quadlet     downloads the quadlets on $(SOURCE_REF) into $(QUADLET_SOURCE_DIR); stops
+#                          when its git repository (~/configuration) has uncommitted changes.
+#                          Review and commit the result there, keeping host-specific values
+#   make quadlet-install   copies them into $(QUADLET_DIR) and runs systemctl --user daemon-reload
 
 SHELL := /bin/bash
 
@@ -41,6 +48,8 @@ SOURCE_REF ?= staging
 RAW_URL = https://raw.githubusercontent.com/humlab-swedeb/swedeb-api/$(SOURCE_REF)
 
 QUADLET_DIR ?= $(HOME)/.config/containers/systemd
+# Where the host keeps its versioned copies of the quadlets before they are installed.
+QUADLET_SOURCE_DIR ?= $(HOME)/configuration/quadlets
 QUADLETS ?= swedeb-app.container swedeb-app.network celery-worker.container multiprocessing-worker.container \
 	ngrams-worker.container redis.container
 SERVICES ?= swedeb-app.service celery-worker.service multiprocessing-worker.service ngrams-worker.service
@@ -155,7 +164,7 @@ quadlet-diff:
 	@status=0; \
 	for f in $(QUADLETS); do \
 		if [ ! -f "$(QUADLET_DIR)/$$f" ]; then \
-			echo "missing: $$f (install it: curl -fsSL -o $(QUADLET_DIR)/$$f $(RAW_URL)/docker/quadlets/$$f)"; \
+			echo "missing: $$f (install it with make fetch-quadlet, then make quadlet-install)"; \
 			status=1; \
 			continue; \
 		fi; \
@@ -167,9 +176,51 @@ quadlet-diff:
 		fi; \
 	done; \
 	if [ $$status != 0 ]; then \
-		echo "quadlet-diff: the quadlets differ; keep host-specific values, then run systemctl --user daemon-reload" >&2; \
+		echo "quadlet-diff: the quadlets differ; update $(QUADLET_SOURCE_DIR) (make fetch-quadlet), keep host-specific values, then make quadlet-install" >&2; \
 	fi; \
 	exit $$status
+
+.PHONY: fetch-quadlet
+fetch-quadlet:
+	@mkdir -p "$(QUADLET_SOURCE_DIR)"
+	@if git -C "$(QUADLET_SOURCE_DIR)" rev-parse --git-dir >/dev/null 2>&1; then \
+		changes=$$(git -C "$(QUADLET_SOURCE_DIR)" status --porcelain); \
+		if [ -n "$$changes" ]; then \
+			echo "$$changes"; \
+			echo "fetch-quadlet: the repository $$(git -C "$(QUADLET_SOURCE_DIR)" rev-parse --show-toplevel) has uncommitted changes; commit or stash them first" >&2; \
+			exit 1; \
+		fi; \
+	fi
+	@for f in $(QUADLETS); do \
+		curl -fsSL -o "$(QUADLET_SOURCE_DIR)/$$f.new" "$(RAW_URL)/docker/quadlets/$$f" || exit 1; \
+		if cmp -s "$(QUADLET_SOURCE_DIR)/$$f.new" "$(QUADLET_SOURCE_DIR)/$$f"; then \
+			unlink "$(QUADLET_SOURCE_DIR)/$$f.new"; echo "unchanged: $$f"; \
+		else \
+			mv "$(QUADLET_SOURCE_DIR)/$$f.new" "$(QUADLET_SOURCE_DIR)/$$f"; echo "fetched: $$f"; \
+		fi; \
+	done
+	@if git -C "$(QUADLET_SOURCE_DIR)" rev-parse --git-dir >/dev/null 2>&1; then \
+		git -C "$(QUADLET_SOURCE_DIR)" status --short -- .; \
+		echo "review with git -C $(QUADLET_SOURCE_DIR) diff, restore host-specific values, commit, then make quadlet-install"; \
+	else \
+		echo "fetch-quadlet: $(QUADLET_SOURCE_DIR) is not in a git repository; review the files before make quadlet-install" >&2; \
+	fi
+
+.PHONY: quadlet-install
+quadlet-install:
+	@for f in $(QUADLETS); do \
+		[ -f "$(QUADLET_SOURCE_DIR)/$$f" ] || { echo "quadlet-install: $(QUADLET_SOURCE_DIR)/$$f not found; run make fetch-quadlet" >&2; exit 1; }; \
+	done
+	@mkdir -p "$(QUADLET_DIR)"
+	@for f in $(QUADLETS); do \
+		if cmp -s "$(QUADLET_SOURCE_DIR)/$$f" "$(QUADLET_DIR)/$$f"; then \
+			echo "unchanged: $$f"; \
+		else \
+			install -m 0644 "$(QUADLET_SOURCE_DIR)/$$f" "$(QUADLET_DIR)/$$f" && echo "installed: $$f"; \
+		fi; \
+	done
+	systemctl --user daemon-reload
+	@echo "units reloaded; nothing restarted (make restart restarts the API and the workers)"
 
 .PHONY: restart
 restart:
