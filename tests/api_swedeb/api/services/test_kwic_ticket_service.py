@@ -8,6 +8,7 @@ import pytest
 
 from api_swedeb.api.services.kwic_ticket_service import TICKET_ROW_ID, KWICTicketService, execute_ticket_task
 from api_swedeb.api.services.result_store import ResultStore, ResultStoreNotFound, TicketMeta, TicketStatus
+from api_swedeb.core.process_pool import ShardTimeoutError
 from api_swedeb.schemas.kwic_schema import KWICPageResult, KWICQueryRequest, KWICTicketSortBy
 from api_swedeb.schemas.sort_order import SortOrder
 
@@ -180,6 +181,25 @@ def test_execute_ticket_stores_error_when_query_fails():
         )
 
     result_store.store_error.assert_called_once_with("ticket-1", message="Failed to generate KWIC results")
+
+
+def test_execute_ticket_stores_error_when_shards_time_out():
+    service = KWICTicketService()
+    kwic_service = MagicMock()
+    kwic_service.get_kwic.side_effect = ShardTimeoutError("no shard finished within the 600 s stall timeout")
+    result_store = MagicMock()
+
+    with patch.object(service, "_create_corpus", return_value=MagicMock()):
+        service.execute_ticket(
+            ticket_id="ticket-1",
+            request=KWICQueryRequest(search="demokrati"),
+            cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
+            kwic_service=kwic_service,
+            result_store=result_store,
+        )
+
+    result_store.store_error.assert_called_once_with("ticket-1", message="Failed to generate KWIC results")
+    result_store.store_ready.assert_not_called()
 
 
 def test_execute_ticket_task_adopts_worker_ticket_and_returns_row_count():

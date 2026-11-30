@@ -198,7 +198,8 @@ class NGramsTicketService:
                     n=request.width,
                     p_show=request.target,
                     mode=request.mode,
-                    num_processes=None,
+                    num_processes=int(ConfigValue("ngrams.num_processes", default=8).resolve()),
+                    num_shards=int(ConfigValue("ngrams.num_shards", default=32).resolve()),
                     on_shards_total=on_shards_total,
                     on_shard_complete=on_shard_complete,
                 )
