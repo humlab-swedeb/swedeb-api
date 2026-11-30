@@ -29,6 +29,7 @@ It is not the primary guide for local development, contributor workflow, or unit
   - [CD Trigger and Release Process](#cd-trigger-and-release-process)
     - [Hotfix and emergency release notes](#hotfix-and-emergency-release-notes)
   - [Celery Worker Deployment](#celery-worker-deployment)
+    - [Stuck worker](#stuck-worker)
   - [Post-Deployment Verification](#post-deployment-verification)
   - [Rollback Procedure](#rollback-procedure)
   - [Health Checks, Observability, and Alerting](#health-checks-observability-and-alerting)
@@ -138,6 +139,8 @@ The `config.yml` structure includes the following operational sections:
 - `max_pending_jobs` - Maximum concurrent pending tickets (default: `2`)
 - `root_dir` - Filesystem path for ticket artifact storage (e.g., `/tmp/swedeb-kwic-cache`)
 - `max_page_size` - Maximum page size for paginated results (default: `200`)
+- `artifact_cache_max_entries` - Maximum number of ticket results the API keeps in memory (default: `16`)
+- `artifact_cache_max_bytes` - Maximum total memory for those cached results; the oldest are dropped first, and a result larger than the limit is not cached and is read from disk on each page request (default: `4294967296` = 4 GiB)
 - `ticket_poll_retry_after_seconds` - `Retry-After` hint returned on pending ticket responses so clients back off instead of polling constantly
 - `ticket_state_backend_url` - Shared backend used for ticket metadata and counters; production should point this at the same Redis deployment used by the workers
 - `ticket_state_prefix` - Key prefix for shared ticket metadata; use a deployment-specific namespace when multiple environments share one Redis server
@@ -155,6 +158,17 @@ The `config.yml` structure includes the following operational sections:
 - `num_shards` - Number of year-range partitions; must be ≥ `num_processes` for load balancing (default: `24`)
 - `cut_off` - Maximum concordance hits fetched from CWB per query (default: `500000`)
 - `download_wait_timeout_s` - Seconds the download endpoint block-polls for a ticket to reach `READY` before returning `503`; increase for very large queries on slow hardware (default: `300`)
+- `stall_timeout_seconds` - The ticket fails when no shard finishes within this many seconds (default: `600`)
+- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `7200`)
+
+**`ngrams`** - N-gram ticket settings
+- `num_processes` - Shard child processes per N-gram ticket (default: `8`)
+- `num_shards` - Year-range partitions per N-gram ticket (default: `32`)
+- `partial_write_interval_seconds` - Minimum seconds between partial-result writes while a ticket runs; the final result is always written (default: `5`)
+- `stall_timeout_seconds` - The ticket fails when no shard finishes within this many seconds (default: `600`)
+- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `7200`)
+
+When a stall timeout or ceiling is reached, or a shard child dies, the worker stops all shard children of that ticket, marks the ticket as failed ("Failed to generate KWIC results" or "Failed to generate n-gram results") and takes the next ticket.
 
 **`celery`** - Background task queue configuration (required for production ticket execution)
 - `broker_url` - Redis connection URL for task queue
@@ -162,7 +176,8 @@ The `config.yml` structure includes the following operational sections:
 - `worker_concurrency` - Number of concurrent Celery worker processes
 - `result_expires` - Task result expiration time in seconds
 - `default_queue` - Queue name consumed by the general-purpose Celery worker (default: `celery`)
-- `multiprocessing_queue` - Queue name consumed by the dedicated multiprocessing worker (default: `multiprocessing`)
+- `multiprocessing_queue` - Queue name consumed by the KWIC worker (default: `multiprocessing`)
+- `ngrams_queue` - Queue name consumed by the N-gram worker (default: `ngrams`)
 
 **`fastapi`** - Web API configuration
 - `origins` - CORS allowed origins list
@@ -366,13 +381,14 @@ Operationally, this means:
 
 ## Celery Worker Deployment
 
-In production (`development.celery_enabled: true`), background tasks are split across two Celery workers deployed as sibling containers to the API.
+In production (`development.celery_enabled: true`), background tasks are split across three Celery workers deployed as sibling containers to the API. KWIC and N-gram tickets each have their own worker, so a long N-gram ticket does not delay KWIC tickets.
 
 Quadlet files:
 
 - `docker/quadlets/redis.container`: Redis 7 service; uses `appendonly yes` for AOF persistence
 - `docker/quadlets/celery-worker.container`: default-queue Celery worker for word-trend speeches and other lightweight jobs
-- `docker/quadlets/multiprocessing-worker.container`: dedicated solo-pool Celery worker for the `multiprocessing` queue
+- `docker/quadlets/multiprocessing-worker.container`: solo-pool Celery worker for KWIC tickets on the `multiprocessing` queue (container `swedeb-multiprocessing-worker`)
+- `docker/quadlets/ngrams-worker.container`: solo-pool Celery worker for N-gram tickets on the `ngrams` queue (container `swedeb-ngrams-worker`)
 - `docker/quadlets/swedeb-app.container`: API container
 - `docker/quadlets/swedeb-app.network`: private Podman network shared by the API, the workers and Redis
 
@@ -382,11 +398,16 @@ The default worker starts with:
 celery -A api_swedeb.celery_tasks worker --loglevel=info --concurrency=4 --queues=celery
 ```
 
-The dedicated multiprocessing worker starts with:
+The KWIC and N-gram workers start with:
 
 ```
 celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
+celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=ngrams
 ```
+
+Each runs one ticket at a time and starts that ticket's shard children itself (`kwic.num_processes` and `ngrams.num_processes`). The children are forked from a fork server that the worker starts on its first ticket and keeps running, so after its first ticket a pool worker shows `catatonit` (PID 1, from `RunInit=true`), the Celery process, the fork server and a `multiprocessing` resource tracker, and while it runs a ticket, the shard children under the fork server. At start-up, the KWIC worker loads only the speech index and the N-gram worker loads nothing; the default worker loads the full corpus.
+
+Workers do not prefetch (`worker_prefetch_multiplier=1`, `worker_disable_prefetch=True` in `api_swedeb/celery_app.py`). A ticket waiting behind a running one stays in Redis, where `redis-cli LLEN <queue>` counts it, and no busy worker holds it. Tasks are acknowledged when they start (`task_acks_late` is not set), so a ticket that is running when its worker restarts is not run again; it stays `pending` or `partial` until it expires.
 
 The worker reads its configuration from `SWEDEB_CONFIG_PATH` during the `worker_init` signal, then calls `configure_celery()` to apply broker and backend URLs. In the Quadlets, `SWEDEB_CONFIG_PATH` is set explicitly to `/app/config/config.yml`, which matches the mounted runtime config path.
 
@@ -394,23 +415,48 @@ The shared image entrypoint executes any explicit container command before falli
 
 The deployed Celery broker/backend URL must target the Redis container on the shared Podman network, not `localhost`. The checked-in production config uses `redis://redis:6379/0`, and the Redis Quadlet publishes a stable in-network alias `redis` for that purpose.
 
-The API routes multiprocessing-capable tickets such as KWIC to `celery.multiprocessing_queue`, while ticketed speeches and word-trend speeches use `celery.default_queue`. The queue names in `config.yml` must stay aligned with the `--queues=` arguments in the worker Quadlets.
+The API routes KWIC tickets to `celery.multiprocessing_queue`, N-gram tickets to `celery.ngrams_queue`, and ticketed speeches and word-trend speeches to `celery.default_queue`. The queue names in `config.yml` must stay aligned with the `--queues=` arguments in the worker Quadlets. Install `ngrams-worker.container` before deploying an API that routes to `ngrams`; without that worker, N-gram tickets wait in the queue until they expire.
 
-Service dependency order: `redis.service` must be running before `celery-worker.service`, `multiprocessing-worker.service`, and the API service. The API and worker units declare that relationship explicitly, and `BindsTo=` plus `PartOf=` ensure they are restarted when Redis is restarted so their Celery clients reconnect cleanly.
+Service dependency order: `redis.service` must be running before `celery-worker.service`, `multiprocessing-worker.service`, `ngrams-worker.service`, and the API service. The API and worker units declare that relationship explicitly, and `BindsTo=` plus `PartOf=` ensure they are restarted when Redis is restarted so their Celery clients reconnect cleanly.
 
 The `Network=swedeb-app.network` setting already makes Quadlet generate the required network dependency. Do not add manual `Requires=` or `After=` lines that reference `swedeb-app.network` directly; that is a Quadlet file name, not a valid systemd unit name.
 
-The API container, both Celery worker containers, and the Redis container must all be on the same Podman network (`swedeb-*-app.network`). The API and workers must share a common writable volume mounted at `cache.root_dir` (default: `/tmp/swedeb-kwic-cache`) so that ticket artifacts written by workers are visible to the API when a client polls for results. They must also agree on the same `cache.ticket_state_backend_url` and `cache.ticket_state_prefix` so ticket counters and metadata are shared across processes.
+The API container, the three Celery worker containers, and the Redis container must all be on the same Podman network (`swedeb-app.network`). The API and workers must share a common writable volume mounted at `cache.root_dir` (default: `/tmp/swedeb-kwic-cache`) so that ticket artifacts written by workers are visible to the API when a client polls for results. They must also agree on the same `cache.ticket_state_backend_url` and `cache.ticket_state_prefix` so ticket counters and metadata are shared across processes.
 
-To restart the workers after a deployment:
+Restarting a KWIC or N-gram worker ends the ticket it is running. Check that both are idle first: their queues are empty and `podman top <container> pid ppid args` shows no process under the fork server. To restart the workers after a deployment:
 
 ```bash
-systemctl --user restart multiprocessing-worker.service
-systemctl --user restart celery-worker.service
-systemctl --user status multiprocessing-worker.service
-systemctl --user status celery-worker.service
+systemctl --user restart multiprocessing-worker.service ngrams-worker.service celery-worker.service
+systemctl --user status multiprocessing-worker.service ngrams-worker.service celery-worker.service
 journalctl --user -u multiprocessing-worker.service -n 100
+journalctl --user -u ngrams-worker.service -n 100
 journalctl --user -u celery-worker.service -n 100
+```
+
+On a host that deploys with `docker/standalone/Makefile`, `make status` shows the containers, queue lengths, pool-worker processes and recent tasks, and `make check-idle` fails while a pool worker has shard children or queued tickets.
+
+Each shard run is logged by the worker that runs it, for example `n-gram shards starting: 32 shards, 8 processes, years 1867-2022` and `n-gram shards finished in 338.2 s: 32 shards`, or `n-gram shards failed after ...` with the number of shards that finished.
+
+### Stuck worker
+
+When tickets stop completing, capture the state before restarting anything; a restart destroys the evidence.
+
+1. Copy `scripts/capture_stuck_worker.sh` to the host (`make fetch` in the standalone build folder downloads it) and run it as the service user:
+
+   ```bash
+   WORKER_CONTAINER=swedeb-ngrams-worker QUEUES="ngrams multiprocessing celery" ./capture_stuck_worker.sh
+   SINCE=-12h ./capture_stuck_worker.sh        # wider log window; default -6h
+   ```
+
+   The script only reads state and writes it to `~/stuck-worker-<timestamp>/`. It looks for the KWIC worker (`*multiprocessing-worker*`) unless `WORKER_CONTAINER` names another container, and measures the `multiprocessing` and `celery` queues unless `QUEUES` is set. It asks for `sudo` once, for the kernel log and `py-spy`, and skips those steps without it.
+2. `py-spy` shows where each worker process is blocked. The script uses `py-spy` from `PATH`; otherwise it extracts the binary from a `py_spy-*.whl` wheel named by `PY_SPY_WHEEL`, or the newest one in the script folder, the current folder, `~` or `~/Downloads`. Nothing is installed in the image.
+3. For analysis, send `01-kernel-oom.txt`, `05-worker-processes.txt`, the `07-py-spy-*` files and `11-redis-llen-*.txt`; add the worker log `08-worker-log.txt` when the question is what the worker last did.
+4. Then restart the worker, for example `systemctl --user restart ngrams-worker.service`.
+
+The worker journal is the record of when each ticket was received and finished. Keep it at least as long as the time between an incident and its analysis: check `journalctl --user --disk-usage` and the `SystemMaxUse=` and `MaxRetentionSec=` settings in `/etc/systemd/journald.conf`. After a deployment, confirm that task lines reach the journal:
+
+```bash
+journalctl --user -u ngrams-worker.service --since -1h --no-pager -o cat | grep -E 'Task .*(received|succeeded|failed)'
 ```
 
 ## Post-Deployment Verification
@@ -433,7 +479,7 @@ Short operator checklist:
 - Confirm `/app/public/index.html` exists in the running container.
 - Confirm Redis is running and accepting connections.
 - Confirm the default Celery worker started and shows as `READY` in its logs.
-- Confirm the dedicated multiprocessing worker started and shows as `READY` in its logs.
+- Confirm the KWIC (`multiprocessing-worker.service`) and N-gram (`ngrams-worker.service`) workers started and show as `READY` in their logs.
 - Submit at least one ticketed speeches request and one ticketed word-trend speeches request, then confirm status or page retrieval succeeds from the running environment.
 - If pending responses are observed during smoke tests, confirm they return a sensible `Retry-After` value that matches `cache.ticket_poll_retry_after_seconds`.
 - After a bulk archive prepare request, confirm the response includes `retrieval_url` and `expires_at`, and that the retrieval URL (`GET /v1/downloads/{archive_ticket_id}`) is reachable and returns a valid status response.

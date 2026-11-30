@@ -178,13 +178,14 @@ make profile-kwic-pyinstrument
 python scripts/loadtest_ticket_deployments.py --output tests/output/loadtest_ticket_deployments.json
 ```
 
-To start the dedicated multiprocessing worker for production-mode KWIC testing (requires a running Redis):
+To start the KWIC and N-gram workers for production-mode testing (requires a running Redis), run each in its own terminal:
 
 ```bash
-celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
-# or via uv:
 uv run celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
+uv run celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=ngrams
 ```
+
+With `development.celery_enabled: true` and no `ngrams` worker running, N-gram tickets stay pending.
 
 To start Redis locally:
 
@@ -314,13 +315,14 @@ The async ticketed endpoints all use one of two execution paths, controlled by `
 
 | Endpoint family | Development mode (`celery_enabled: false`) | Production mode (`celery_enabled: true`) | Redis required in production |
 |------|--------|-----------|----------------|
-| KWIC | FastAPI `BackgroundTasks` in the API process | Celery `multiprocessing` queue on a dedicated solo worker | Yes |
+| KWIC | FastAPI `BackgroundTasks` in the API process | Celery `multiprocessing` queue on a dedicated solo worker, `kwic.num_processes` shard children | Yes |
+| N-grams | FastAPI `BackgroundTasks` in the API process, one process | Celery `ngrams` queue on a dedicated solo worker, `ngrams.num_processes` shard children | Yes |
 | Speeches | FastAPI `BackgroundTasks` in the API process | Celery `default_queue` on the general-purpose worker | Yes |
 | Word-trend speeches | FastAPI `BackgroundTasks` in the API process | Celery `default_queue` on the general-purpose worker | Yes |
 
 **Development mode** is the default for local work. No Redis or Celery worker is needed unless you are specifically validating the shared-state or worker-backed path. Breakpoints in the ticket service code run in the FastAPI process.
 
-**Production mode** requires Redis and the staged Celery topology: a default-queue worker plus a dedicated multiprocessing worker. KWIC submits to `celery.multiprocessing_queue`, while ticketed speeches and word-trend speeches submit to `celery.default_queue`. Shared ticket metadata and counters come from `cache.ticket_state_backend_url` when configured.
+**Production mode** requires Redis and the staged Celery topology: a default-queue worker, a KWIC worker and an N-gram worker. KWIC submits to `celery.multiprocessing_queue`, N-grams to `celery.ngrams_queue`, and ticketed speeches and word-trend speeches to `celery.default_queue`. The KWIC and N-gram workers run shards through `api_swedeb/core/process_pool.py::run_shards`, which fails the ticket on a dead shard child, after `stall_timeout_seconds` without a finished shard, or after `max_runtime_seconds` (both under `kwic` and `ngrams`). Shard functions run in children started by a fork server, so they must be importable by module path, and their arguments and results must be picklable. Shared ticket metadata and counters come from `cache.ticket_state_backend_url` when configured.
 
 When testing the async endpoints manually, respect the backend `Retry-After` hint on pending responses instead of polling at a fixed interval. The hint is controlled by `cache.ticket_poll_retry_after_seconds`.
 
