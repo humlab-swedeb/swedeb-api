@@ -111,7 +111,7 @@ A running or failing N-gram ticket can no longer block KWIC tickets or other API
 
 **Readiness**
 
-Implemented: Areas 1 to 3 in #423, #427, #431 and #435, documentation in Area 4; see the [Phase 1 task plan](./NGRAM_KWIC_WORKER_ISOLATION_PHASE_1_TASK_PLAN.md) for the validation evidence and the in-phase results (`forkserver`, the blocking handlers and the artifact cache bound). The deployment checks (`V-15` in the task plan: KWIC during a long N-gram ticket, a queued N-gram ticket, a killed child) remain to be run on the production host.
+Implemented: Areas 1 to 3 in #423, #427, #431 and #435, documentation in Area 4; see the [Phase 1 task plan](./NGRAM_KWIC_WORKER_ISOLATION_PHASE_1_TASK_PLAN.md) for the validation evidence and the in-phase results (`forkserver`, the blocking handlers and the artifact cache bound). The deployment checks (`V-15` in the task plan: KWIC during a long N-gram ticket, a queued N-gram ticket, a killed child, paging a partial ticket) passed on the production host on 2026-11-30. Phase 1 is complete.
 
 ### Phase 2: Submit-Time Hit Limit
 

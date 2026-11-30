@@ -9,10 +9,12 @@
 #
 # Steps:
 #   1. Submit N-gram ticket A and wait until it is partial.
-#   2. Page through A while it is partial (#442): pages are sorted and do not overlap.
+#   2. Wait for A's first partial aggregate with two pages, then page through it (#442):
+#      pages read at one aggregate version are sorted and do not overlap.
 #   3. Submit a KWIC ticket; it reaches ready while A is still running (PH1-AC-3).
 #   4. Submit N-gram ticket B while A runs; it stays queued in Redis (prefetch of one).
-#   5. The worker runs catatonit as PID 1 and at most NUM_PROCESSES shard children (PH1-AC-2).
+#   5. The worker runs podman's init (catatonit, shown as /run/podman-init) as PID 1 and at
+#      most NUM_PROCESSES shard children (PH1-AC-2).
 #   6. Kill one shard child of A; A reaches error within KILL_TIMEOUT and the worker
 #      starts B (PH1-AC-4).
 # The task plan kills a child of a third ticket; killing A's child after step 5 covers the
@@ -148,18 +150,30 @@ log "A is partial"
 
 # --- 2. Paging a partial ticket (#442) -------------------------------------------------
 
+# A ticket turns partial before its first aggregate is written; until then page 1 is empty
+# (aggregate_version 0) and page 2 is out of range. Wait for an aggregate with two pages.
 page() { curl -sS "$TOOLS/ngrams/page/$A?page=$1&page_size=50&sort_by=window_count&sort_order=desc"; }
-for attempt in 1 2 3; do
-    p1=$(page 1); p2=$(page 2)
-    v1=$(json_field "$p1" aggregate_version); v2=$(json_field "$p2" aggregate_version)
-    [ "$v1" = "$v2" ] && break
-    sleep 1
+page_start=$(date +%s)
+v1=0; v2=; tp=0
+while :; do
+    p1=$(page 1)
+    v1=$(json_field "$p1" aggregate_version); tp=$(json_field "$p1" total_pages)
+    if [ "${v1:-0}" -ge 1 ] && [ "${tp:-0}" -ge 2 ]; then
+        p2=$(page 2); v2=$(json_field "$p2" aggregate_version)
+        [ "$v1" = "$v2" ] && break
+    fi
+    [ "$(json_field "$p1" status)" = partial ] || break
+    [ $(($(date +%s) - page_start)) -ge "$PARTIAL_TIMEOUT" ] && break
+    sleep 2
 done
-if [ "$(json_field "$p1" status)" != partial ] || [ -z "$v1" ]; then
-    fail "#442: page 1 of A is not a partial page: $(printf '%s' "$p1" | head -c 300)"
+if [ "$(json_field "$p1" status)" != partial ]; then
+    fail "#442: A has no partial page: $(printf '%s' "$p1" | head -c 300)"
+elif [ "${v1:-0}" -lt 1 ] || [ "${tp:-0}" -lt 2 ]; then
+    fail "#442: no partial aggregate with two pages after ${PARTIAL_TIMEOUT}s (version ${v1:-?}, pages ${tp:-?})"
 elif [ "$v1" != "$v2" ]; then
     fail "#442: could not read two pages at the same aggregate version ($v1, $v2)"
 else
+    log "#442: read pages 1 and 2 at aggregate version $v1 ($tp pages) after $(($(date +%s) - page_start))s"
     counts=$(printf '%s\n%s' "$p1" "$p2" | grep -o '"count":[0-9]*' | cut -d: -f2)
     overlap=$(comm -12 \
         <(printf '%s' "$p1" | grep -o '"ngram":"[^"]*"' | sort) \
@@ -211,9 +225,10 @@ fi
 sample_children
 pid1=$(worker_processes | awk '$1 == 1')
 log "PID 1: $pid1"
+# RunInit=true runs podman's init (catatonit) as PID 1, shown as /run/podman-init.
 case "$pid1" in
-    *catatonit*) pass "PID 1 is catatonit" ;;
-    *) fail "PID 1 is not catatonit" ;;
+    *catatonit* | */run/podman-init*) pass "PID 1 is the podman init (catatonit)" ;;
+    *) fail "PID 1 is not the podman init" ;;
 esac
 if [ "$MAX_CHILDREN" -ge 1 ] && [ "$MAX_CHILDREN" -le "$NUM_PROCESSES" ]; then
     pass "at most $MAX_CHILDREN shard children seen (limit $NUM_PROCESSES)"
