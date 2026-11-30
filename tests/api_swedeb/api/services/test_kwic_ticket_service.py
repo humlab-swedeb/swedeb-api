@@ -1,4 +1,5 @@
 import asyncio
+import time
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
@@ -8,6 +9,7 @@ import pytest
 
 from api_swedeb.api.services.kwic_ticket_service import TICKET_ROW_ID, KWICTicketService, execute_ticket_task
 from api_swedeb.api.services.result_store import ResultStore, ResultStoreNotFound, TicketMeta, TicketStatus
+from api_swedeb.core import process_pool
 from api_swedeb.core.process_pool import ShardTimeoutError
 from api_swedeb.schemas.kwic_schema import KWICPageResult, KWICQueryRequest, KWICTicketSortBy
 from api_swedeb.schemas.sort_order import SortOrder
@@ -200,6 +202,33 @@ def test_execute_ticket_stores_error_when_shards_time_out():
 
     result_store.store_error.assert_called_once_with("ticket-1", message="Failed to generate KWIC results")
     result_store.store_ready.assert_not_called()
+
+
+def test_execute_ticket_caps_shard_run_at_the_ticket_time_left():
+    service = KWICTicketService()
+    kwic_service = MagicMock()
+    result_store = MagicMock()
+    result_store.work_seconds_left.return_value = 42.0
+    seen: list[float] = []
+
+    def fake_get_kwic(**_kwargs):
+        seen.append(process_pool._SHARD_DEADLINE.get() - time.monotonic())  # pylint: disable=protected-access
+        raise ShardTimeoutError("shards ran past the 42 s ceiling")
+
+    kwic_service.get_kwic.side_effect = fake_get_kwic
+
+    with patch.object(service, "_create_corpus", return_value=MagicMock()):
+        service.execute_ticket(
+            ticket_id="ticket-1",
+            request=KWICQueryRequest(search="demokrati"),
+            cwb_opts={"registry_dir": "/tmp/registry", "corpus_name": "CORPUS", "data_dir": "/tmp/data"},
+            kwic_service=kwic_service,
+            result_store=result_store,
+        )
+
+    result_store.work_seconds_left.assert_called_once_with("ticket-1")
+    assert len(seen) == 1 and 40.0 < seen[0] <= 42.0
+    assert process_pool._SHARD_DEADLINE.get() is None  # pylint: disable=protected-access
 
 
 def test_execute_ticket_task_adopts_worker_ticket_and_returns_row_count():

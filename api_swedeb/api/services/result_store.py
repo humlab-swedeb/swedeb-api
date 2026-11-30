@@ -20,6 +20,10 @@ from api_swedeb.core.configuration import ConfigValue
 
 TICKET_ROW_ID = "_ticket_row_id"
 
+# Time kept back from a ticket's remaining lifetime so a worker can still merge the shards and
+# write the result, or write the error, before the ticket expires.
+WORK_FINISH_MARGIN_SECONDS = 120
+
 
 class TicketStatus(StrEnum):
     PENDING = "pending"
@@ -283,6 +287,19 @@ class ResultStore:
             )
             self._set_ticket_locked(updated)
 
+    def work_seconds_left(self, ticket_id: str) -> float:
+        """Return how many seconds a worker may still spend on the ticket before writing its outcome.
+
+        This is the time until the latest expiry the ticket can reach (its absolute lifetime,
+        or its retention when that is later), minus ``WORK_FINISH_MARGIN_SECONDS``. It can be
+        zero or negative. Raises ``ResultStoreNotFound`` when the ticket does not exist.
+        """
+        ticket = self.require_ticket(ticket_id)
+        latest_expiry = self._clamped_expiry(ticket.created_at, datetime.max.replace(tzinfo=UTC))
+        if ticket.retention_until is not None:
+            latest_expiry = max(latest_expiry, ticket.retention_until)
+        return (latest_expiry - datetime.now(UTC)).total_seconds() - WORK_FINISH_MARGIN_SECONDS
+
     def retain_ticket(self, ticket_id: str, *, ttl_seconds: int) -> TicketMeta:
         """Keep a ticket available for at least *ttl_seconds* from now.
 
@@ -441,8 +458,7 @@ class ResultStore:
             raise ResultStoreNotFound("Ticket artifact not found or expired") from exc
 
         with self._lock:
-            self._cache_artifact_locked(ticket_id, version, artifact)
-        return artifact
+            return self._cache_artifact_locked(ticket_id, version, artifact)
 
     def _load_partial_artifact(self, ticket: TicketMeta) -> pd.DataFrame:
         """Return the partial artifact DataFrame for a PARTIAL ticket.
@@ -474,8 +490,7 @@ class ResultStore:
                 merged = pd.DataFrame(columns=["ngram", "window_count", "documents"])
             merged[TICKET_ROW_ID] = range(len(merged))
             with self._lock:
-                self._cache_artifact_locked(ticket.ticket_id, version, merged)
-            return merged
+                return self._cache_artifact_locked(ticket.ticket_id, version, merged)
 
         shard_files = sorted(shard_dir.glob("shard_*.feather"))
         if not shard_files:
@@ -501,8 +516,7 @@ class ResultStore:
         merged[TICKET_ROW_ID] = range(len(merged))
 
         with self._lock:
-            self._cache_artifact_locked(ticket.ticket_id, version, merged)
-        return merged
+            return self._cache_artifact_locked(ticket.ticket_id, version, merged)
 
     def get_sorted_positions(
         self,
@@ -515,10 +529,14 @@ class ResultStore:
         # Positions are cached under the version of the cached artifact that *is* `data`, so a
         # caller never gets positions computed from another snapshot of the same ticket, such as
         # a partial result with the same row count. Data that is not in the artifact cache gets
-        # its positions computed but not cached.
+        # its positions computed but not cached. Dropping a cached artifact drops its positions.
         with self._lock:
             version = next(
-                (key[1] for key, cached_artifact in self._artifact_cache.items() if cached_artifact is data),
+                (
+                    key[1]
+                    for key, cached_artifact in self._artifact_cache.items()
+                    if key[0] == ticket_id and cached_artifact is data
+                ),
                 None,
             )
             cache_key = (ticket_id, version, tuple(sort_columns), tuple(ascending)) if version else None
@@ -531,7 +549,10 @@ class ResultStore:
         positions = self._build_sorted_positions(data, sort_columns=sort_columns, ascending=ascending)
         if cache_key is not None:
             with self._lock:
-                self._cache_sorted_positions_locked(cache_key, positions)
+                # The sort runs outside the lock; cache the positions only if `data` is still
+                # the frame cached for this version.
+                if self._artifact_cache.get((ticket_id, version)) is data:
+                    self._cache_sorted_positions_locked(cache_key, positions)
         return positions
 
     def store_ready(
@@ -1083,33 +1104,44 @@ class ResultStore:
         for k in sorted_keys:
             self._sorted_positions_cache.pop(k, None)
 
-    def _cache_artifact_locked(self, ticket_id: str, version: str, artifact: pd.DataFrame) -> None:
-        """Cache an artifact version, bounded by entry count and by total memory.
+    def _cache_artifact_locked(self, ticket_id: str, version: str, artifact: pd.DataFrame) -> pd.DataFrame:
+        """Cache an artifact version, bounded by entry count and by total memory, and return the
+        frame callers must use for that version.
+
+        When the version is already cached, the cached frame is kept and returned. Two requests
+        can read different files for the same partial version, because the worker replaces the
+        aggregate file before it advances ``shards_complete``; keeping the first frame makes both
+        use the frame that the cached sorted positions belong to.
 
         A new version of a ticket replaces its older versions. Entries are evicted oldest first
         while either bound is exceeded, and an artifact larger than the byte bound is not cached.
         """
-        if self.artifact_cache_max_entries <= 0:
-            return
         cache_key = (ticket_id, version)
-        for key in [k for k in self._artifact_cache if k[0] == ticket_id and k != cache_key]:
+        cached = self._artifact_cache.get(cache_key)
+        if cached is not None:
+            self._artifact_cache.move_to_end(cache_key)
+            return cached
+        if self.artifact_cache_max_entries <= 0:
+            return artifact
+        for key in [k for k in self._artifact_cache if k[0] == ticket_id]:
             self._drop_cached_artifact_locked(key)
         size = int(artifact.memory_usage(deep=True).sum())
         if size > self.artifact_cache_max_bytes:
-            self._drop_cached_artifact_locked(cache_key)
-            return
+            return artifact
         self._artifact_cache[cache_key] = artifact
         self._artifact_cache_sizes[cache_key] = size
-        self._artifact_cache.move_to_end(cache_key)
         while len(self._artifact_cache) > self.artifact_cache_max_entries or (
             sum(self._artifact_cache_sizes.values()) > self.artifact_cache_max_bytes
         ):
-            oldest, _ = self._artifact_cache.popitem(last=False)
-            self._artifact_cache_sizes.pop(oldest, None)
+            self._drop_cached_artifact_locked(next(iter(self._artifact_cache)))
+        return artifact
 
     def _drop_cached_artifact_locked(self, cache_key: tuple[str, str]) -> None:
+        """Remove a cached artifact and the sorted positions computed from it."""
         self._artifact_cache.pop(cache_key, None)
         self._artifact_cache_sizes.pop(cache_key, None)
+        for key in [k for k in self._sorted_positions_cache if k[:2] == cache_key]:
+            self._sorted_positions_cache.pop(key, None)
 
     def _clear_artifact_cache_locked(self) -> None:
         self._artifact_cache.clear()

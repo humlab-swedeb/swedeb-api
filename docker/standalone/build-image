@@ -30,6 +30,10 @@
 #   DOCKERFILE      Dockerfile path, relative to this script's folder (default: Dockerfile)
 #   OPTS            extra podman build options, split on whitespace (for example "--no-cache")
 #
+# EXPECT_COMMIT is read from the environment only, not from the .env file. When set (7 to 40
+# lowercase hex digits), the script stops unless the backend commit it resolved, and would build,
+# starts with it. This also applies to --info and --dry-run.
+#
 # Options:
 #   --info      print the resolved commits and image tags, then exit without building
 #   --dry-run   print the podman build command instead of running it
@@ -106,6 +110,7 @@ IMAGE_TAG=${IMAGE_TAG:-${BACKEND_TAG//\//-}}
 DOCKERFILE=${DOCKERFILE:-Dockerfile}
 [[ ${DOCKERFILE} == /* ]] || DOCKERFILE=${SCRIPT_DIR}/${DOCKERFILE}
 OPTS=${OPTS:-}
+EXPECT_COMMIT=${EXPECT_COMMIT:-}
 
 # Semantic version 2.0.0, optionally prefixed with "v" as in this project's release tags.
 SEMVER_PATTERN='^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
@@ -130,6 +135,8 @@ is_latest_ref() {
 }
 
 [[ ${IMAGE_TAG} =~ ${IMAGE_TAG_PATTERN} ]] || die "invalid image tag: ${IMAGE_TAG}"
+[ -z "${EXPECT_COMMIT}" ] || [[ ${EXPECT_COMMIT} =~ ^[0-9a-f]{7,40}$ ]] \
+    || die "EXPECT_COMMIT must be 7 to 40 lowercase hex digits, not ${EXPECT_COMMIT}"
 [ -f "${DOCKERFILE}" ] || die "Dockerfile not found: ${DOCKERFILE}"
 
 tag_latest=0
@@ -154,6 +161,11 @@ echo "Image:    ${image_refs[*]}"
 
 [ -n "${backend_commit}" ] || die "backend branch or tag ${BACKEND_TAG} not found in ${BACKEND_REPO}"
 [ -n "${frontend_commit}" ] || die "frontend branch or tag ${FRONTEND_TAG} not found in ${FRONTEND_REPO}"
+
+# Checked against the commit passed to the build below, not against an earlier lookup.
+if [ -n "${EXPECT_COMMIT}" ] && [[ ${backend_commit} != "${EXPECT_COMMIT}"* ]]; then
+    die "backend ${BACKEND_TAG} is at ${backend_commit}, which does not start with EXPECT_COMMIT=${EXPECT_COMMIT}"
+fi
 
 [ "${info_only}" = 0 ] || exit 0
 
