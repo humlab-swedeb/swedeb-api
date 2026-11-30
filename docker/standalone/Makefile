@@ -66,9 +66,15 @@ CONTAINERS = $(API_CONTAINER) $(CELERY_CONTAINER) $(POOL_CONTAINERS) $(REDIS_CON
 QUEUES ?= ngrams multiprocessing celery
 API_URL ?= http://127.0.0.1:8198
 
-# An idle pool worker has two processes: catatonit (PID 1) and the Celery worker.
-# A ticket adds pool children.
-IDLE_WORKER_PROCESSES = 2
+# Prints the number of shard children in pool-worker container $$c. An idle worker runs
+# catatonit (PID 1) and the Celery worker; after its first ticket the Celery worker also keeps
+# a fork server and a resource tracker. Shard children are children of the fork server (or,
+# in images before the fork server, of the Celery worker), so every process whose parent is
+# not PID 0 or 1 counts, except those two helpers.
+SHARD_CHILDREN = podman top $$c pid ppid args | awk 'NR > 1 { \
+	pid[NR] = $$1; ppid[NR] = $$2; args[NR] = $$0; if ($$2 == 1) celery = $$1 } \
+	END { n = 0; for (r in pid) { if (ppid[r] == 0 || ppid[r] == 1) continue; \
+	if (ppid[r] == celery && args[r] ~ /multiprocessing\.(forkserver|resource_tracker)/) continue; n++ } print n }'
 
 .PHONY: image
 image:
@@ -93,8 +99,8 @@ status:
 		IFS=: read -r q c u <<< "$$w"; \
 		echo "== $$c processes"; \
 		podman top $$c pid ppid rss etime state args || continue; \
-		n=$$(podman top $$c pid | tail -n +2 | grep -c .); \
-		if [ "$$n" -gt $(IDLE_WORKER_PROCESSES) ]; then echo "-> busy ($$n processes)"; else echo "-> idle"; fi; \
+		n=$$($(SHARD_CHILDREN)); \
+		if [ "$$n" -gt 0 ]; then echo "-> busy ($$n shard children)"; else echo "-> idle"; fi; \
 		echo; \
 	done
 	@echo "== Memory and CPU"
@@ -119,9 +125,9 @@ check-idle:
 			[ "$$queued" = 0 ] || busy=1; \
 			continue; \
 		fi; \
-		n=$$(podman top $$c pid | tail -n +2 | grep -c .); \
-		echo "$$q queue: $$queued, $$c processes: $$n"; \
-		if [ "$$queued" != 0 ] || [ "$$n" -gt $(IDLE_WORKER_PROCESSES) ]; then \
+		n=$$($(SHARD_CHILDREN)); \
+		echo "$$q queue: $$queued, $$c shard children: $$n"; \
+		if [ "$$queued" != 0 ] || [ "$$n" -gt 0 ]; then \
 			podman top $$c pid ppid etime args; \
 			busy=1; \
 		fi; \
