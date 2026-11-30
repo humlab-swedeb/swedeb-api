@@ -13,11 +13,13 @@
 #   make deploy EXPECT_COMMIT=<sha>     quadlet-diff, backup, deploy-image, check-idle, restart, verify
 #   make rollback                       go back to the image saved by backup
 # The steps can also be run one at a time:
-#   1. make check-idle     fails while a pool worker (KWIC or N-gram) runs or has queued a ticket
+#   1. make check-idle     fails while a ticket is queued or running, or a pool worker (KWIC or
+#                          N-gram) has shard children or queued tickets
 #   2. make backup         tags the running image as $(ROLLBACK_TAG) and pre-<timestamp>
 #   3. make fetch          downloads build-image, Dockerfile, this Makefile and the capture script
 #   4. make deploy-info    shows the commits that will be built (checks EXPECT_COMMIT when set)
-#      make deploy-image   builds $(DEPLOY_IMAGE):$(DEPLOY_TAG)
+#      make deploy-image   builds $(DEPLOY_IMAGE):$(DEPLOY_TAG) (checks EXPECT_COMMIT against the
+#                          commit it builds)
 #   5. make quadlet-diff   compares the installed quadlets with the ones on $(SOURCE_REF), ignoring
 #                          comments and blank lines; a missing quadlet must be installed first
 #   6. make restart        restarts the API and the workers (not Redis)
@@ -34,13 +36,14 @@ SHELL := /bin/bash
 
 # Passes settings given on the make command line to build-image. Unset ones come from .env or
 # the script's defaults.
-export BACKEND_TAG FRONTEND_TAG BACKEND_REPO FRONTEND_REPO IMAGE_NAME IMAGE_TAG DOCKERFILE OPTS
+export BACKEND_TAG FRONTEND_TAG BACKEND_REPO FRONTEND_REPO IMAGE_NAME IMAGE_TAG DOCKERFILE OPTS EXPECT_COMMIT
 
 # The image the quadlets run, and the tag that backup and rollback use.
 DEPLOY_IMAGE ?= localhost/swedeb-api
 DEPLOY_TAG ?= staging
 ROLLBACK_TAG ?= previous
-# When set, deploy-info and deploy-image stop unless the backend resolves to a commit that starts with it.
+# When set, build-image (deploy-info, deploy-image) stops unless the backend resolves to a commit
+# that starts with it. The build checks the commit it builds, so a push in between cannot slip through.
 EXPECT_COMMIT ?=
 
 # Where fetch and quadlet-diff get the repository files from.
@@ -75,6 +78,18 @@ SHARD_CHILDREN = podman top $$c pid ppid args | awk 'NR > 1 { \
 	pid[NR] = $$1; ppid[NR] = $$2; args[NR] = $$0; if ($$2 == 1) celery = $$1 } \
 	END { n = 0; for (r in pid) { if (ppid[r] == 0 || ppid[r] == 1) continue; \
 	if (ppid[r] == celery && args[r] ~ /multiprocessing\.(forkserver|resource_tracker)/) continue; n++ } print n }'
+
+# Prints the Redis key of every ticket that is queued or running (status pending or partial). A
+# ticket keeps one of these states from submission until its worker has written the result or
+# the error, so this also covers the time before a worker starts its shard pool and after the pool
+# ends (merging and writing the result), when there are no shard children to count. A ticket whose
+# worker was lost stays here until the API's cleanup removes it, after cache.result_ttl_seconds
+# without a poll. Fails when Redis cannot be read.
+TICKET_STATE_PREFIX ?= swedeb:ticket-state
+ACTIVE_TICKETS = podman exec $(REDIS_CONTAINER) sh -c 'set -o pipefail; \
+	redis-cli --scan --pattern "$(TICKET_STATE_PREFIX):ticket:*" | while read -r k; do \
+	case "$$(redis-cli GET "$$k")" in *"\"status\": \"pending\""*|*"\"status\": \"partial\""*) echo "$$k";; esac; \
+	done'
 
 .PHONY: image
 image:
@@ -117,6 +132,9 @@ status:
 .PHONY: check-idle
 check-idle:
 	@busy=0; \
+	active=$$($(ACTIVE_TICKETS)) || { echo "check-idle: cannot read ticket state from $(REDIS_CONTAINER)" >&2; exit 1; }; \
+	echo "tickets queued or running: $$(grep -c . <<< "$$active")"; \
+	if [ -n "$$active" ]; then echo "$$active"; busy=1; fi; \
 	for w in $(POOL_WORKERS); do \
 		IFS=: read -r q c u <<< "$$w"; \
 		queued=$$(podman exec $(REDIS_CONTAINER) redis-cli LLEN $$q); \
@@ -133,7 +151,7 @@ check-idle:
 		fi; \
 	done; \
 	if [ $$busy != 0 ]; then \
-		echo "check-idle: a pool worker is busy or has queued tickets; a restart would kill its ticket" >&2; \
+		echo "check-idle: a ticket is queued or running, or a pool worker is busy; a restart would kill it" >&2; \
 		exit 1; \
 	fi; \
 	echo "idle"
@@ -154,15 +172,11 @@ fetch:
 
 .PHONY: deploy-info
 deploy-info:
-	@out=$$(IMAGE_NAME=$(DEPLOY_IMAGE) IMAGE_TAG=$(DEPLOY_TAG) ./build-image --info) || exit 1; \
-	echo "$$out"; \
-	if [ -n "$(EXPECT_COMMIT)" ] && ! grep -q '^Backend: .* -> $(EXPECT_COMMIT)' <<< "$$out"; then \
-		echo "deploy-info: the backend commit does not start with $(EXPECT_COMMIT)" >&2; \
-		exit 1; \
-	fi
+	@IMAGE_NAME=$(DEPLOY_IMAGE) IMAGE_TAG=$(DEPLOY_TAG) ./build-image --info
 
+# build-image prints the same lines as deploy-info and checks EXPECT_COMMIT before it builds.
 .PHONY: deploy-image
-deploy-image: deploy-info
+deploy-image:
 	@IMAGE_NAME=$(DEPLOY_IMAGE) IMAGE_TAG=$(DEPLOY_TAG) ./build-image
 
 .PHONY: quadlet-diff

@@ -433,7 +433,7 @@ journalctl --user -u ngrams-worker.service -n 100
 journalctl --user -u celery-worker.service -n 100
 ```
 
-On a host that deploys with `docker/standalone/Makefile`, `make status` shows the containers, queue lengths, pool-worker processes and recent tasks, and `make check-idle` fails while a pool worker has shard children or queued tickets.
+On a host that deploys with `docker/standalone/Makefile`, `make status` shows the containers, queue lengths, pool-worker processes and recent tasks, and `make check-idle` fails while a ticket is queued or running (status `pending` or `partial` in Redis, which covers the time before the shard pool starts and after it ends, when the result is merged and written), while a pool worker has shard children or queued tickets, and when it cannot read Redis. `make deploy EXPECT_COMMIT=<sha>` stops unless the backend commit that `build-image` resolves and builds starts with `<sha>`.
 
 Each shard run is logged by the worker that runs it, for example `n-gram shards starting: 32 shards, 8 processes, years 1867-2022` and `n-gram shards finished in 338.2 s: 32 shards`, or `n-gram shards failed after ...` with the number of shards that finished.
 
