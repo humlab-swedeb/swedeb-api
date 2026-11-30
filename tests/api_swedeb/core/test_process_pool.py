@@ -16,7 +16,7 @@ from unittest.mock import patch
 import pytest
 
 from api_swedeb.core import process_pool
-from api_swedeb.core.process_pool import ShardTimeoutError, run_shards
+from api_swedeb.core.process_pool import ShardTimeoutError, run_shards, shard_deadline
 
 CHILD_EXIT_SECONDS = 5
 
@@ -35,6 +35,11 @@ def _kill_first_shard(value: int) -> int:
 def _sleep(seconds: float) -> float:
     time.sleep(seconds)
     return seconds
+
+
+def _stop_self(_: int) -> int:
+    os.kill(os.getpid(), signal.SIGSTOP)
+    return 0
 
 
 class _RecordingExecutor(ProcessPoolExecutor):
@@ -115,5 +120,37 @@ def test_run_shards_does_not_stop_shards_that_keep_finishing():
 def test_run_shards_stops_children_when_caller_stops_early(recording_executor):
     with closing(run_shards(_sleep, [0.1, 30.0], num_processes=2, stall_timeout_s=60, max_runtime_s=60)) as results:
         assert next(results) == 0.1
+
+    _assert_children_exited(recording_executor)
+
+
+def test_run_shards_raises_when_a_slow_caller_spans_the_ceiling(recording_executor):
+    with closing(run_shards(_sleep, [0.1, 0.3], num_processes=2, stall_timeout_s=30, max_runtime_s=1)) as results:
+        assert next(results) == 0.1
+        time.sleep(1.5)  # the caller handles a result past the ceiling; the second shard is done by then
+        with pytest.raises(ShardTimeoutError, match="ceiling"):
+            next(results)
+
+    _assert_children_exited(recording_executor)
+
+
+def test_shard_deadline_caps_the_ceiling_of_run_shards(recording_executor):
+    with shard_deadline(1), pytest.raises(ShardTimeoutError, match="ceiling"):
+        list(run_shards(_sleep, [0.5] * 8, num_processes=1, stall_timeout_s=30, max_runtime_s=60))
+
+    _assert_children_exited(recording_executor)
+
+
+def test_shard_deadline_without_time_left_fails_before_shards_finish():
+    with shard_deadline(0), pytest.raises(ShardTimeoutError, match="ceiling"):
+        list(run_shards(_square, range(2), num_processes=1, stall_timeout_s=30, max_runtime_s=60))
+
+
+def test_run_shards_kills_children_that_ignore_sigterm(recording_executor):
+    with (
+        patch.object(process_pool, "_TERMINATE_JOIN_SECONDS", 1),
+        pytest.raises(ShardTimeoutError, match="stall timeout"),
+    ):
+        list(run_shards(_stop_self, range(2), num_processes=2, stall_timeout_s=1, max_runtime_s=60))
 
     _assert_children_exited(recording_executor)

@@ -159,14 +159,14 @@ The `config.yml` structure includes the following operational sections:
 - `cut_off` - Maximum concordance hits fetched from CWB per query (default: `500000`)
 - `download_wait_timeout_s` - Seconds the download endpoint block-polls for a ticket to reach `READY` before returning `503`; increase for very large queries on slow hardware (default: `300`)
 - `stall_timeout_seconds` - The ticket fails when no shard finishes within this many seconds (default: `600`)
-- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `7200`)
+- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `3300`). The worker also stops the shards 120 seconds before the ticket reaches `cache.max_absolute_lifetime_seconds` (counted from submission, including queue time), so that it can still write the error
 
 **`ngrams`** - N-gram ticket settings
 - `num_processes` - Shard child processes per N-gram ticket (default: `8`)
 - `num_shards` - Year-range partitions per N-gram ticket (default: `32`)
 - `partial_write_interval_seconds` - Minimum seconds between partial-result writes while a ticket runs; the final result is always written (default: `5`)
 - `stall_timeout_seconds` - The ticket fails when no shard finishes within this many seconds (default: `600`)
-- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `7200`)
+- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `3300`). The worker also stops the shards 120 seconds before the ticket reaches `cache.max_absolute_lifetime_seconds` (counted from submission, including queue time), so that it can still write the error
 
 When a stall timeout or ceiling is reached, or a shard child dies, the worker stops all shard children of that ticket, marks the ticket as failed ("Failed to generate KWIC results" or "Failed to generate n-gram results") and takes the next ticket.
 

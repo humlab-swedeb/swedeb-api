@@ -145,7 +145,7 @@ def execute_kwic_multiprocess(
     ]
 
     stall_timeout_s: float = ConfigValue("kwic.stall_timeout_seconds", default=600).resolve()
-    max_runtime_s: float = ConfigValue("kwic.max_runtime_seconds", default=7200).resolve()
+    max_runtime_s: float = ConfigValue("kwic.max_runtime_seconds", default=3300).resolve()
 
     # Run queries in parallel, collecting results as they complete
     results: dict[int, pd.DataFrame] = {}

@@ -25,6 +25,7 @@ from api_swedeb.api.services.result_store import (
     TicketStatus,
 )
 from api_swedeb.core.configuration import ConfigValue
+from api_swedeb.core.process_pool import shard_deadline
 from api_swedeb.mappers.kwic import kwic_api_frame_to_model, kwic_to_api_frame
 from api_swedeb.schemas.kwic_schema import (
     KWICPageResult,
@@ -145,18 +146,20 @@ class KWICTicketService:
                 result_store.store_shard(ticket_id, shard_index, shard_frame)
 
             logger.debug(f"Calling get_kwic for ticket {ticket_id}")
-            data: pd.DataFrame = kwic_service.get_kwic(
-                corpus=corpus,
-                commons=commons,
-                keywords=keywords,
-                lemmatized=request.lemmatized,
-                words_before=request.words_before,
-                words_after=request.words_after,
-                cut_off=request.cut_off,
-                p_show="word",
-                on_shards_total=on_shards_total,
-                on_shard_complete=on_shard_complete,
-            )
+            # Stop the shards in time to write the outcome before the ticket expires.
+            with shard_deadline(result_store.work_seconds_left(ticket_id)):
+                data: pd.DataFrame = kwic_service.get_kwic(
+                    corpus=corpus,
+                    commons=commons,
+                    keywords=keywords,
+                    lemmatized=request.lemmatized,
+                    words_before=request.words_before,
+                    words_after=request.words_after,
+                    cut_off=request.cut_off,
+                    p_show="word",
+                    on_shards_total=on_shards_total,
+                    on_shard_complete=on_shard_complete,
+                )
             logger.info(f"KWIC query completed for ticket {ticket_id}, found {len(data)} rows")
             logger.debug(f"Converting to API frame for ticket {ticket_id}")
 
