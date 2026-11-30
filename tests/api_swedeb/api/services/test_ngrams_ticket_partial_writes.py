@@ -16,14 +16,20 @@ _SHARD_FRAME = pd.DataFrame({"ngram": ["a b"], "window_count": [1], "documents":
 _FINAL_FRAME = pd.DataFrame({"ngram": ["a b"], "window_count": [4], "documents": ["i-1"]})
 
 
-def _run_ticket(*, interval: float, shard_times: list[float]) -> MagicMock:
+def _run_ticket(
+    *, interval: float, shard_times: list[float], execute_kwargs: dict[str, Any] | None = None
+) -> MagicMock:
     """Run execute_ticket with one fake shard callback per entry in *shard_times*.
 
     Each entry is the clock value when that shard completes. Returns the mocked result store.
+    When *execute_kwargs* is given, it receives the keyword arguments passed to
+    ``execute_ngrams_multiprocess``.
     """
     clock: list[float] = [0.0]
 
-    def fake_execute(*_args: Any, on_shards_total, on_shard_complete, **_kwargs: Any) -> pd.DataFrame:
+    def fake_execute(*_args: Any, on_shards_total, on_shard_complete, **kwargs: Any) -> pd.DataFrame:
+        if execute_kwargs is not None:
+            execute_kwargs.update(kwargs)
         on_shards_total(len(shard_times))
         for shard_index, now in enumerate(shard_times):
             clock[0] = now
@@ -82,3 +88,12 @@ def test_final_result_is_always_stored(interval: float):
     stored = result_store.store_ready.call_args.kwargs["df"]
     assert stored["window_count"].tolist() == [4]
     assert _written_shard_counts(result_store)[0] == 1
+
+
+def test_execute_ticket_passes_configured_process_and_shard_counts():
+    execute_kwargs: dict[str, Any] = {}
+
+    _run_ticket(interval=0, shard_times=[0.0], execute_kwargs=execute_kwargs)
+
+    assert execute_kwargs["num_processes"] == 8
+    assert execute_kwargs["num_shards"] == 32

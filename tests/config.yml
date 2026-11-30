@@ -85,9 +85,15 @@ kwic:
   num_shards: 24
   cut_off: 200000
   download_wait_timeout_s: 300
+  stall_timeout_seconds: 600
+  max_runtime_seconds: 7200
 
 ngrams:
   partial_write_interval_seconds: 5
+  num_processes: 8
+  num_shards: 32
+  stall_timeout_seconds: 600
+  max_runtime_seconds: 7200
 
 celery:
   broker_url: redis://redis:6379/0
