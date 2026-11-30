@@ -940,6 +940,93 @@ def test_result_store_does_not_reuse_sorted_positions_across_artifact_versions(t
         asyncio.run(store.shutdown())
 
 
+def _sorted_ngrams(store: ResultStore, ticket_id: str, frame: pd.DataFrame) -> list[str]:
+    positions = store.get_sorted_positions(ticket_id, data=frame, sort_columns=["ngram"], ascending=[True])
+    return frame["ngram"].take(list(positions)).tolist()
+
+
+def test_result_store_concurrent_partial_loads_of_one_version_share_a_frame(tmp_path) -> None:
+    """Two page requests see the same partial version but read the aggregate before and after
+    the worker replaces it. Both must get one frame, so cached sorted positions fit it."""
+    store = _cache_store(tmp_path)
+    asyncio.run(store.startup())
+
+    try:
+        ticket = store.create_ticket(query_meta={"search": "roger"})
+        older = pd.DataFrame({"ngram": ["b", "a"], "window_count": [2, 1], "documents": ["i-1", "i-2"]})
+        newer = pd.DataFrame({"ngram": ["c", "b", "a"], "window_count": [3, 2, 1], "documents": ["i-3", "i-1", "i-2"]})
+        store.store_ngrams_aggregate(ticket.ticket_id, df=older, shards_complete=1, shards_total=32)
+        agg_path = store.ngrams_aggregate_path(ticket.ticket_id)
+        real_read_feather = pd.read_feather
+        concurrent: dict[str, pd.DataFrame] = {}
+        reads: list[object] = []
+
+        def read_then_let_second_request_run(path, *args, **kwargs):
+            frame = real_read_feather(path, *args, **kwargs)
+            reads.append(path)
+            if len(reads) == 1:
+                # The worker replaces the aggregate before it advances shards_complete, and a
+                # second request loads and sorts it while the first is still reading.
+                newer.to_feather(agg_path)
+                concurrent["frame"] = store.load_artifact(ticket.ticket_id)
+                _sorted_ngrams(store, ticket.ticket_id, concurrent["frame"])
+            return frame
+
+        with patch("pandas.read_feather", side_effect=read_then_let_second_request_run):
+            first = store.load_artifact(ticket.ticket_id)
+
+        assert first is concurrent["frame"]
+        later = store.load_artifact(ticket.ticket_id)
+        assert _sorted_ngrams(store, ticket.ticket_id, later) == sorted(later["ngram"].tolist())
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_result_store_drops_sorted_positions_with_an_evicted_artifact(tmp_path) -> None:
+    """A frame reloaded under the same version after eviction must not reuse the old frame's positions."""
+    store = _cache_store(tmp_path, artifact_cache_max_entries=1)
+    asyncio.run(store.startup())
+
+    try:
+        ticket = store.create_ticket(query_meta={"search": "roger"})
+        other = store.create_ticket(query_meta={"search": "mahler"})
+        older = pd.DataFrame({"ngram": ["b", "a"], "window_count": [2, 1], "documents": ["i-1", "i-2"]})
+        newer = pd.DataFrame({"ngram": ["c", "a", "b"], "window_count": [3, 1, 2], "documents": ["i-3", "i-2", "i-1"]})
+        store.store_ngrams_aggregate(ticket.ticket_id, df=older, shards_complete=1, shards_total=32)
+        store.store_ngrams_aggregate(other.ticket_id, df=older, shards_complete=1, shards_total=32)
+
+        assert _sorted_ngrams(store, ticket.ticket_id, store.load_artifact(ticket.ticket_id)) == ["a", "b"]
+        store.load_artifact(other.ticket_id)  # evicts the ticket's frame
+        newer.to_feather(store.ngrams_aggregate_path(ticket.ticket_id))
+
+        reloaded = store.load_artifact(ticket.ticket_id)
+        assert _sorted_ngrams(store, ticket.ticket_id, reloaded) == ["a", "b", "c"]
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_result_store_does_not_cache_positions_for_a_frame_replaced_while_sorting(tmp_path) -> None:
+    """Positions computed for a frame that left the cache during the sort must not be cached for its successor."""
+    store = _cache_store(tmp_path)
+    older = pd.DataFrame({"ngram": ["b", "a"], "window_count": [2, 1]})
+    newer = pd.DataFrame({"ngram": ["c", "a", "b"], "window_count": [3, 1, 2]})
+    with store._lock:
+        store._cache_artifact_locked("t", "partial-1", older)
+    real_build = store._build_sorted_positions
+
+    def build_while_frame_is_replaced(data, **kwargs):
+        positions = real_build(data, **kwargs)
+        with store._lock:
+            store._drop_cached_artifact_locked(("t", "partial-1"))
+            store._cache_artifact_locked("t", "partial-1", newer)
+        return positions
+
+    with patch.object(store, "_build_sorted_positions", side_effect=build_while_frame_is_replaced):
+        assert _sorted_ngrams(store, "t", older) == ["a", "b"]
+
+    assert _sorted_ngrams(store, "t", newer) == ["a", "b", "c"]
+
+
 def test_result_store_store_error_removes_artifact_and_marks_ticket_failed(tmp_path) -> None:
     store = ResultStore(
         root_dir=tmp_path,
