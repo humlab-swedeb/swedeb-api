@@ -20,6 +20,10 @@ from api_swedeb.core.configuration import ConfigValue
 
 TICKET_ROW_ID = "_ticket_row_id"
 
+# Time kept back from a ticket's remaining lifetime so a worker can still merge the shards and
+# write the result, or write the error, before the ticket expires.
+WORK_FINISH_MARGIN_SECONDS = 120
+
 
 class TicketStatus(StrEnum):
     PENDING = "pending"
@@ -282,6 +286,19 @@ class ResultStore:
                 ),
             )
             self._set_ticket_locked(updated)
+
+    def work_seconds_left(self, ticket_id: str) -> float:
+        """Return how many seconds a worker may still spend on the ticket before writing its outcome.
+
+        This is the time until the latest expiry the ticket can reach (its absolute lifetime,
+        or its retention when that is later), minus ``WORK_FINISH_MARGIN_SECONDS``. It can be
+        zero or negative. Raises ``ResultStoreNotFound`` when the ticket does not exist.
+        """
+        ticket = self.require_ticket(ticket_id)
+        latest_expiry = self._clamped_expiry(ticket.created_at, datetime.max.replace(tzinfo=UTC))
+        if ticket.retention_until is not None:
+            latest_expiry = max(latest_expiry, ticket.retention_until)
+        return (latest_expiry - datetime.now(UTC)).total_seconds() - WORK_FINISH_MARGIN_SECONDS
 
     def retain_ticket(self, ticket_id: str, *, ttl_seconds: int) -> TicketMeta:
         """Keep a ticket available for at least *ttl_seconds* from now.

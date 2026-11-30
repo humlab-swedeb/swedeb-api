@@ -13,6 +13,7 @@ import pytest
 from redis.exceptions import ResponseError
 
 from api_swedeb.api.services.result_store import (
+    WORK_FINISH_MARGIN_SECONDS,
     ResultStore,
     ResultStoreCapacityError,
     ResultStoreNotFound,
@@ -1122,6 +1123,36 @@ def test_cleanup_removes_ticket_at_absolute_cap(tmp_path) -> None:
 
         store.cleanup_expired()
         assert store.get_ticket(ticket.ticket_id) is None
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_work_seconds_left_counts_down_to_the_absolute_lifetime_minus_a_margin(tmp_path) -> None:
+    store = _cache_store(tmp_path, max_absolute_lifetime_seconds=3600)
+    asyncio.run(store.startup())
+    try:
+        ticket = store.create_ticket(query_meta={"search": "demokrati"})
+        queued = replace(ticket, created_at=ticket.created_at - timedelta(seconds=1000))
+        with store._lock, store._state_lock():
+            store._set_ticket_locked(queued)
+
+        left = store.work_seconds_left(ticket.ticket_id)
+
+        assert 2600 - WORK_FINISH_MARGIN_SECONDS - 5 < left <= 2600 - WORK_FINISH_MARGIN_SECONDS
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_work_seconds_left_uses_retention_beyond_the_absolute_lifetime(tmp_path) -> None:
+    store = _cache_store(tmp_path, max_absolute_lifetime_seconds=60)
+    asyncio.run(store.startup())
+    try:
+        ticket = store.create_ticket(query_meta={"search": "demokrati"})
+        store.retain_ticket(ticket.ticket_id, ttl_seconds=3600)
+
+        left = store.work_seconds_left(ticket.ticket_id)
+
+        assert 3600 - WORK_FINISH_MARGIN_SECONDS - 5 < left <= 3600 - WORK_FINISH_MARGIN_SECONDS
     finally:
         asyncio.run(store.shutdown())
 

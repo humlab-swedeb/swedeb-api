@@ -238,7 +238,7 @@ def execute_ngrams_multiprocess(
     ]
 
     stall_timeout_s: float = ConfigValue("ngrams.stall_timeout_seconds", default=600).resolve()
-    max_runtime_s: float = ConfigValue("ngrams.max_runtime_seconds", default=7200).resolve()
+    max_runtime_s: float = ConfigValue("ngrams.max_runtime_seconds", default=3300).resolve()
 
     aggregate: pd.DataFrame = _empty_aggregate()
 

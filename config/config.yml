@@ -79,14 +79,14 @@ kwic:
   cut_off: 500000               # Maximum concordance hits fetched from CWB per query
   download_wait_timeout_s: 300  # Seconds to wait for READY before download endpoint returns 503
   stall_timeout_seconds: 600    # Fail the ticket when no shard finishes within this many seconds
-  max_runtime_seconds: 7200     # Fail the ticket when its shards run longer than this
+  max_runtime_seconds: 3300     # Fail the ticket when its shards run longer than this; also capped by the ticket lifetime
 
 ngrams:
   partial_write_interval_seconds: 5  # Minimum seconds between partial-aggregate writes; the final result is always written
   num_processes: 8              # Shard children per N-gram ticket
   num_shards: 32                # Year-range partitions per N-gram ticket
   stall_timeout_seconds: 600    # Fail the ticket when no shard finishes within this many seconds
-  max_runtime_seconds: 7200     # Fail the ticket when its shards run longer than this
+  max_runtime_seconds: 3300     # Fail the ticket when its shards run longer than this; also capped by the ticket lifetime
 
 celery:
   broker_url: redis://redis:6379/0

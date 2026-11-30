@@ -22,6 +22,7 @@ from api_swedeb.api.services.result_store import (
     TicketStatus,
 )
 from api_swedeb.core.configuration import ConfigValue
+from api_swedeb.core.process_pool import shard_deadline
 from api_swedeb.schemas.ngrams_schema import (
     NGramsPage,
     NGramsPageItem,
@@ -192,17 +193,19 @@ class NGramsTicketService:
                 from api_swedeb.mappers import query_params_to_CQP_opts  # noqa: PLC0415
 
                 opts = query_params_to_CQP_opts(commons, word_targets=keywords, search_target=request.target)
-                final_aggregate = execute_ngrams_multiprocess(
-                    corpus,
-                    opts,
-                    n=request.width,
-                    p_show=request.target,
-                    mode=request.mode,
-                    num_processes=int(ConfigValue("ngrams.num_processes", default=8).resolve()),
-                    num_shards=int(ConfigValue("ngrams.num_shards", default=32).resolve()),
-                    on_shards_total=on_shards_total,
-                    on_shard_complete=on_shard_complete,
-                )
+                # Stop the shards in time to write the outcome before the ticket expires.
+                with shard_deadline(result_store.work_seconds_left(ticket_id)):
+                    final_aggregate = execute_ngrams_multiprocess(
+                        corpus,
+                        opts,
+                        n=request.width,
+                        p_show=request.target,
+                        mode=request.mode,
+                        num_processes=int(ConfigValue("ngrams.num_processes", default=8).resolve()),
+                        num_shards=int(ConfigValue("ngrams.num_shards", default=32).resolve()),
+                        on_shards_total=on_shards_total,
+                        on_shard_complete=on_shard_complete,
+                    )
             else:
                 result = ngrams_service.get_ngrams(
                     corpus=corpus,
