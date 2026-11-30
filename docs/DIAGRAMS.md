@@ -267,8 +267,8 @@ sequenceDiagram
     actor User
     participant Frontend as Frontend<br/>(kwicDataStore)
     participant API as API<br/>(tool_router / KWICTicketService)
-    participant Celery as Celery Worker<br/>(multiprocessing queue)
-    participant Pool as Pool.imap_unordered<br/>(year-range shards)
+    participant Celery as KWIC Worker<br/>(multiprocessing queue)
+    participant Pool as run_shards<br/>(forkserver children)
     participant ResultStore as ResultStore<br/>(disk + TicketStateStore)
 
     User->>Frontend: click Sök (search)
@@ -278,10 +278,10 @@ sequenceDiagram
     API-->>Frontend: 202 {ticket_id, estimated_hits}
 
     activate Celery
-    Celery->>Pool: Pool.imap_unordered(shards)
+    Celery->>Pool: run_shards(kwic_worker, year-range shards)
     Celery->>ResultStore: set_shards_total(ticket_id, N)
 
-    loop As each shard completes (unordered)
+    loop As each shard completes (completion order)
         Pool-->>Celery: (shard_index, shard_df)
         Celery->>ResultStore: store_shard(ticket_id, shard_index, df)\nwrites {ticket_id}/shard_NNNN.feather atomically
         ResultStore->>ResultStore: ticket status → PARTIAL\nincrement shards_complete via TicketStateStore (Redis)
@@ -474,14 +474,15 @@ flowchart TD
     submit[POST /query\nsubmit request] --> create[Create ticket\nResultStore → PENDING]
     create --> check{celery_enabled?}
 
-    check -- true --> celery[send_task to Celery\nqueue: multiprocessing or default]
+    check -- true --> celery[send_task to Celery\nqueue: multiprocessing, ngrams or celery]
     check -- false --> bg[BackgroundTasks.add_task\nin-process, no Redis]
 
-    celery --> worker[Celery worker process\npool=solo + multiprocessing.Pool]
+    celery --> worker[Celery worker process\nKWIC and N-gram: pool=solo + run_shards]
     bg --> inline[Runs in FastAPI process\nsingle-threaded, debugger-friendly]
 
     worker --> shards{multiprocessing\nquery?\n(KWIC / N-grams)}
     shards -- yes --> partial[Write shard or running aggregate → PARTIAL\nfinalize when done → READY]
+    partial -- child dies, stall or ceiling --> failed[Stop shard children\nticket → ERROR]
     shards -- no --> ready1[Write artifact → READY]
 
     inline --> ready2[Write artifact → READY]
@@ -493,8 +494,10 @@ flowchart TD
     classDef prod fill:#e8f0fb,stroke:#5c8ac8,color:#1a2a4a;
     classDef dev fill:#fff7d6,stroke:#d6a300,color:#2b2b2b;
     classDef common fill:#f5f5f5,stroke:#888888,color:#333333;
+    classDef failure fill:#f8ecec,stroke:#b87070,color:#4a1a1a;
 
     class celery,worker,shards,partial,ready1 prod;
+    class failed failure;
     class bg,inline,ready2 dev;
     class submit,create,check,done common;
 ```
@@ -689,8 +692,8 @@ sequenceDiagram
     actor User
     participant Frontend as Frontend<br/>(nGramDataStore)
     participant API as API<br/>(tool_router / NGramsTicketService)
-    participant Celery as Celery Worker<br/>(celery queue)
-    participant Pool as Pool.imap_unordered<br/>(year-range shards)
+    participant Celery as N-gram Worker<br/>(ngrams queue)
+    participant Pool as run_shards<br/>(forkserver children)
     participant ResultStore as ResultStore<br/>(disk + TicketStateStore)
 
     User->>Frontend: enter term + width + mode + filters, click Sök
@@ -700,13 +703,13 @@ sequenceDiagram
     API-->>Frontend: 202 {ticket_id, expires_at}
 
     activate Celery
-    Celery->>Pool: Pool.imap_unordered(year-range shards)
+    Celery->>Pool: run_shards(ngrams_worker, year-range shards)
     Celery->>ResultStore: set_shards_total(ticket_id, N)
 
-    loop As each shard completes (unordered)
+    loop As each shard completes (completion order)
         Pool-->>Celery: (shard_index, shard_df)
-        Note over Celery: groupby ngram → sum window_count, union documents\nmerge shard into running aggregate
-        Celery->>ResultStore: store_ngrams_aggregate(ticket_id, df)\nwrites current_aggregate.feather atomically (.tmp → rename)
+        Note over Celery: outer join on ngram → sum window_count,\nconcatenate documents (sorted once at the end)
+        Celery->>ResultStore: store_ngrams_aggregate(ticket_id, df)\nat most once per partial_write_interval_seconds\nwrites current_aggregate.feather atomically (.tmp → rename)
         ResultStore->>ResultStore: ticket status → PARTIAL\nincrement shards_complete and aggregate_version\nvia TicketStateStore (Redis)
     end
 
