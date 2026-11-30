@@ -413,8 +413,8 @@ def test_result_store_evicts_oldest_artifact_cache_entry_when_limit_is_exceeded(
             store.load_artifact(ticket.ticket_id)
 
         assert list(store._artifact_cache.keys()) == [
-            (tickets[1].ticket_id, 0),
-            (tickets[2].ticket_id, 0),
+            (tickets[1].ticket_id, "ready"),
+            (tickets[2].ticket_id, "ready"),
         ]
     finally:
         asyncio.run(store.shutdown())
@@ -444,12 +444,12 @@ def test_result_store_artifact_cache_drops_superseded_versions_of_a_ticket(tmp_p
     store = _cache_store(tmp_path)
 
     with store._lock:
-        store._cache_artifact_locked("t", 1, _frame("a"))
-        store._cache_artifact_locked("other", 1, _frame("b"))
-        store._cache_artifact_locked("t", 2, _frame("c"))
+        store._cache_artifact_locked("t", "partial-1", _frame("a"))
+        store._cache_artifact_locked("other", "partial-1", _frame("b"))
+        store._cache_artifact_locked("t", "partial-2", _frame("c"))
 
-    assert list(store._artifact_cache.keys()) == [("other", 1), ("t", 2)]
-    assert set(store._artifact_cache_sizes) == {("other", 1), ("t", 2)}
+    assert list(store._artifact_cache.keys()) == [("other", "partial-1"), ("t", "partial-2")]
+    assert set(store._artifact_cache_sizes) == {("other", "partial-1"), ("t", "partial-2")}
 
 
 def test_result_store_artifact_cache_evicts_oldest_when_byte_limit_is_exceeded(tmp_path) -> None:
@@ -459,9 +459,9 @@ def test_result_store_artifact_cache_evicts_oldest_when_byte_limit_is_exceeded(t
 
     with store._lock:
         for index, frame in enumerate(frames):
-            store._cache_artifact_locked(f"t-{index}", 0, frame)
+            store._cache_artifact_locked(f"t-{index}", "ready", frame)
 
-    assert list(store._artifact_cache.keys()) == [("t-1", 0), ("t-2", 0)]
+    assert list(store._artifact_cache.keys()) == [("t-1", "ready"), ("t-2", "ready")]
     assert sum(store._artifact_cache_sizes.values()) <= limit
 
 
@@ -470,11 +470,11 @@ def test_result_store_artifact_cache_skips_artifact_larger_than_byte_limit(tmp_p
     store = _cache_store(tmp_path, artifact_cache_max_bytes=_frame_bytes(small) + 1)
 
     with store._lock:
-        store._cache_artifact_locked("small", 0, small)
-        store._cache_artifact_locked("large", 0, large)
+        store._cache_artifact_locked("small", "ready", small)
+        store._cache_artifact_locked("large", "ready", large)
 
-    assert list(store._artifact_cache.keys()) == [("small", 0)]
-    assert list(store._artifact_cache_sizes) == [("small", 0)]
+    assert list(store._artifact_cache.keys()) == [("small", "ready")]
+    assert list(store._artifact_cache_sizes) == [("small", "ready")]
 
 
 def test_result_store_reads_artifact_cache_max_bytes_from_config() -> None:
@@ -871,6 +871,71 @@ def test_result_store_sync_external_ready_releases_pending_capacity(tmp_path) ->
 
         replacement = store.create_ticket(query_meta={"search": "skatt"})
         assert replacement.status == TicketStatus.PENDING
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_result_store_serves_final_artifact_after_partial_ngram_aggregate_was_cached(tmp_path) -> None:
+    """A READY ticket keeps the shards_complete of its last partial write; the cached partial must not be served."""
+    store = ResultStore(
+        root_dir=tmp_path,
+        result_ttl_seconds=600,
+        cleanup_interval_seconds=0,
+        max_artifact_bytes=1_000_000,
+        max_pending_jobs=2,
+        max_page_size=200,
+    )
+    asyncio.run(store.startup())
+
+    try:
+        ticket = store.create_ticket(query_meta={"search": "roger"})
+        partial = pd.DataFrame({"ngram": ["a b"], "window_count": [1], "documents": ["i-1"]})
+        store.store_ngrams_aggregate(ticket.ticket_id, df=partial, shards_complete=1, shards_total=32)
+        assert len(store.load_artifact(ticket.ticket_id)) == 1
+
+        final = pd.DataFrame({"ngram": ["a b", "c d", "e f"], "window_count": [4, 2, 1], "documents": ["i-1"] * 3})
+        final.to_feather(store.artifact_path(ticket.ticket_id))
+        store.sync_external_ready(ticket.ticket_id, total_hits=3)
+
+        loaded = store.load_artifact(ticket.ticket_id)
+        assert loaded["ngram"].tolist() == ["a b", "c d", "e f"]
+        positions = store.get_sorted_positions(
+            ticket.ticket_id, data=loaded, sort_columns=["window_count"], ascending=[True]
+        )
+        assert sorted(positions) == [0, 1, 2]
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_result_store_does_not_reuse_sorted_positions_across_artifact_versions(tmp_path) -> None:
+    """Partial and final artifacts with the same row count but different order get their own positions."""
+    store = ResultStore(
+        root_dir=tmp_path,
+        result_ttl_seconds=600,
+        cleanup_interval_seconds=0,
+        max_artifact_bytes=1_000_000,
+        max_pending_jobs=2,
+        max_page_size=200,
+    )
+    asyncio.run(store.startup())
+
+    try:
+        ticket = store.create_ticket(query_meta={"search": "roger"})
+        partial = pd.DataFrame({"ngram": ["b", "a"], "window_count": [2, 1], "documents": ["i-1", "i-2"]})
+        store.store_ngrams_aggregate(ticket.ticket_id, df=partial, shards_complete=1, shards_total=32)
+        partial_loaded = store.load_artifact(ticket.ticket_id)
+        assert store.get_sorted_positions(
+            ticket.ticket_id, data=partial_loaded, sort_columns=["ngram"], ascending=[True]
+        ) == (1, 0)
+
+        final = pd.DataFrame({"ngram": ["a", "b"], "window_count": [1, 2], "documents": ["i-2", "i-1"]})
+        final.to_feather(store.artifact_path(ticket.ticket_id))
+        store.sync_external_ready(ticket.ticket_id, total_hits=2)
+
+        final_loaded = store.load_artifact(ticket.ticket_id)
+        assert store.get_sorted_positions(
+            ticket.ticket_id, data=final_loaded, sort_columns=["ngram"], ascending=[True]
+        ) == (0, 1)
     finally:
         asyncio.run(store.shutdown())
 
