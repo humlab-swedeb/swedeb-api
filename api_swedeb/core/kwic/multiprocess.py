@@ -3,16 +3,19 @@ from __future__ import annotations
 import multiprocessing as mp
 import os
 import tempfile
+import time
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime
 from typing import Any, Literal
 
 import ccc
 import pandas as pd
+from loguru import logger
 
 from api_swedeb.core.configuration.inject import ConfigValue
 from api_swedeb.core.cwb.utility import CorpusCreateOpts
-from api_swedeb.core.process_pool import create_shard_pool
+from api_swedeb.core.process_pool import run_shards
 
 from .singleprocess import execute_kwic_singleprocess
 from .utility import create_year_chunks, empty_kwic, extract_year_range, inject_year_filter
@@ -21,7 +24,7 @@ from .utility import create_year_chunks, empty_kwic, extract_year_range, inject_
 def kwic_worker(args: tuple) -> tuple[int, pd.DataFrame]:
     """Worker function for multiprocessing kwic queries.
 
-    This function is designed to be called by multiprocessing.Pool.imap_unordered().
+    This function is run in a shard child by ``run_shards``.
     Each worker creates its own isolated work directory to avoid file locking conflicts.
 
     Args:
@@ -104,7 +107,7 @@ def execute_kwic_multiprocess(
                          pre-register shard metadata.
         on_shard_complete: Optional callback invoked per completed shard with
                            (shard_index, raw_DataFrame).  Fired in completion
-                           order (imap_unordered), not submission order.
+                           order, not submission order.
 
     Returns:
         Combined DataFrame from all worker processes
@@ -141,13 +144,35 @@ def execute_kwic_multiprocess(
         for i, year_range in enumerate(year_chunks)
     ]
 
+    stall_timeout_s: float = ConfigValue("kwic.stall_timeout_seconds", default=600).resolve()
+    max_runtime_s: float = ConfigValue("kwic.max_runtime_seconds", default=7200).resolve()
+
     # Run queries in parallel, collecting results as they complete
     results: dict[int, pd.DataFrame] = {}
-    with create_shard_pool(num_processes) as pool:
-        for shard_index, df in pool.imap_unordered(kwic_worker, worker_args):
-            results[shard_index] = df
-            if on_shard_complete is not None:
-                on_shard_complete(shard_index, df)
+    logger.info(
+        f"KWIC shards starting: {len(worker_args)} shards, {num_processes} processes, years {min_year}-{max_year}"
+    )
+    started: float = time.monotonic()
+    try:
+        with closing(
+            run_shards(
+                kwic_worker,
+                worker_args,
+                num_processes=num_processes,
+                stall_timeout_s=stall_timeout_s,
+                max_runtime_s=max_runtime_s,
+            )
+        ) as shard_results:
+            for shard_index, df in shard_results:
+                results[shard_index] = df
+                if on_shard_complete is not None:
+                    on_shard_complete(shard_index, df)
+    except Exception:
+        logger.warning(
+            f"KWIC shards failed after {time.monotonic() - started:.1f} s: {len(results)} of {len(worker_args)} done"
+        )
+        raise
+    logger.info(f"KWIC shards finished in {time.monotonic() - started:.1f} s: {len(results)} shards")
 
     # Reconstruct in submission order for the combined return value
     ordered_results = [results[i] for i in sorted(results.keys())]

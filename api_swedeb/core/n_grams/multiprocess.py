@@ -15,17 +15,20 @@ import multiprocessing as mp
 import os
 import shutil
 import tempfile
+import time
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime
 from typing import Any, Literal
 
 import ccc
 import pandas as pd
+from loguru import logger
 
 from api_swedeb.core.configuration.inject import ConfigValue
 from api_swedeb.core.cwb.utility import CorpusCreateOpts
 from api_swedeb.core.kwic.utility import create_year_chunks, extract_year_range, inject_year_filter
-from api_swedeb.core.process_pool import create_shard_pool
+from api_swedeb.core.process_pool import run_shards
 
 from .compute import n_grams as _compute_n_grams
 
@@ -120,7 +123,7 @@ def _finalize_ngrams_aggregate(aggregate: pd.DataFrame) -> pd.DataFrame:
 def ngrams_worker(args: tuple) -> tuple[int, pd.DataFrame]:
     """Worker function for multiprocessing n-gram queries.
 
-    Designed to be called by ``multiprocessing.Pool.imap_unordered()``.  Each
+    Run in a shard child by ``run_shards``.  Each
     worker creates its own isolated temporary directory to avoid GDBM
     file-locking conflicts between concurrent processes.
 
@@ -191,7 +194,9 @@ def execute_ngrams_multiprocess(
 
     Each shard covers a disjoint year range.  Shard results are merged into a
     running aggregate (summed counts, unioned documents) as they arrive from
-    ``imap_unordered``.
+    ``run_shards``, in completion order.  The run fails with ``ShardTimeoutError``
+    when no shard finishes within ``ngrams.stall_timeout_seconds`` or the shards run
+    past ``ngrams.max_runtime_seconds``, and with ``BrokenProcessPool`` when a child dies.
 
     Args:
         corpus: CWB corpus object or ``CorpusCreateOpts``.
@@ -206,8 +211,7 @@ def execute_ngrams_multiprocess(
                          count before the pool starts (used by the ticket
                          service to initialise shard tracking).
         on_shard_complete: Optional callback invoked per completed shard with
-                           ``(shard_index, shard_df)`` in arrival order
-                           (``imap_unordered``).
+                           ``(shard_index, aggregate_df)`` in completion order.
 
     Returns:
         Fully merged aggregate DataFrame with columns
@@ -233,12 +237,36 @@ def execute_ngrams_multiprocess(
         (i, corpus_opts, opts, year_range, n, p_show, mode) for i, year_range in enumerate(year_chunks)
     ]
 
+    stall_timeout_s: float = ConfigValue("ngrams.stall_timeout_seconds", default=600).resolve()
+    max_runtime_s: float = ConfigValue("ngrams.max_runtime_seconds", default=7200).resolve()
+
     aggregate: pd.DataFrame = _empty_aggregate()
 
-    with create_shard_pool(num_processes) as pool:
-        for shard_index, shard_df in pool.imap_unordered(ngrams_worker, worker_args):
-            aggregate = _merge_ngrams_aggregate(aggregate, _index_shard(shard_df))
-            if on_shard_complete is not None:
-                on_shard_complete(shard_index, aggregate.reset_index()[AGGREGATE_COLUMNS])
+    logger.info(
+        f"n-gram shards starting: {len(worker_args)} shards, {num_processes} processes, years {min_year}-{max_year}"
+    )
+    started: float = time.monotonic()
+    shards_done: int = 0
+    try:
+        with closing(
+            run_shards(
+                ngrams_worker,
+                worker_args,
+                num_processes=num_processes,
+                stall_timeout_s=stall_timeout_s,
+                max_runtime_s=max_runtime_s,
+            )
+        ) as shard_results:
+            for shard_index, shard_df in shard_results:
+                aggregate = _merge_ngrams_aggregate(aggregate, _index_shard(shard_df))
+                shards_done += 1
+                if on_shard_complete is not None:
+                    on_shard_complete(shard_index, aggregate.reset_index()[AGGREGATE_COLUMNS])
+    except Exception:
+        logger.warning(
+            f"n-gram shards failed after {time.monotonic() - started:.1f} s: {shards_done} of {len(worker_args)} done"
+        )
+        raise
+    logger.info(f"n-gram shards finished in {time.monotonic() - started:.1f} s: {shards_done} shards")
 
     return _finalize_ngrams_aggregate(aggregate)
