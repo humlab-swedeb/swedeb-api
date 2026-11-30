@@ -1,542 +1,160 @@
-# Comprehensive Operations Guide
+# Swedeb API Operations Guide
 
 ## Purpose
 
-This guide documents how the Swedeb API is operated across deployed environments. It focuses on runtime configuration, versioned data dependencies, build artifacts, CI/CD behavior, deployment flow, verification, and operational maintenance.
-
-It is not the primary guide for local development, contributor workflow, or unit-test practice. Those topics belong in [DEVELOPMENT.md](./DEVELOPMENT.md).
+Use this guide to build, deploy, verify, and roll back the Swedeb API. GitHub Actions publishes images to GHCR, but the checked-in Quadlets use a locally built image. Check the target host's installed units before choosing a deployment path.
 
 ## Table of Contents
 
-- [Comprehensive Operations Guide](#comprehensive-operations-guide)
-  - [Purpose](#purpose)
-  - [Table of Contents](#table-of-contents)
-  - [Environments](#environments)
-  - [Branch Strategy](#branch-strategy)
-  - [Operational Assumptions and Invariants](#operational-assumptions-and-invariants)
-  - [Configuration and Secrets Model](#configuration-and-secrets-model)
-    - [Runtime configuration](#runtime-configuration)
-      - [Key configuration sections](#key-configuration-sections)
-    - [Runtime environment variables](#runtime-environment-variables)
-    - [Secrets and credentials](#secrets-and-credentials)
-    - [Build-time versus runtime configuration](#build-time-versus-runtime-configuration)
-  - [Data Layout](#data-layout)
-  - [Build Artifacts](#build-artifacts)
-  - [Deployment Flow](#deployment-flow)
-  - [CI Pipeline Stages](#ci-pipeline-stages)
-    - [Test and staging workflows](#test-and-staging-workflows)
-    - [Production workflow](#production-workflow)
-  - [CD Trigger and Release Process](#cd-trigger-and-release-process)
-    - [Hotfix and emergency release notes](#hotfix-and-emergency-release-notes)
-  - [Celery Worker Deployment](#celery-worker-deployment)
-    - [Stuck worker](#stuck-worker)
-  - [Post-Deployment Verification](#post-deployment-verification)
-  - [Rollback Procedure](#rollback-procedure)
-  - [Health Checks, Observability, and Alerting](#health-checks-observability-and-alerting)
-  - [Backup, Recovery, and Incident Basics](#backup-recovery-and-incident-basics)
-  - [Related Resources](#related-resources)
+- [Environments](#environments)
+- [Branch Strategy](#branch-strategy)
+- [Operational Assumptions and Invariants](#operational-assumptions-and-invariants)
+- [Configuration and Secrets Model](#configuration-and-secrets-model)
+- [Data Layout](#data-layout)
+- [Build Artifacts](#build-artifacts)
+- [Deployment Flow](#deployment-flow)
+- [CI Pipeline Stages](#ci-pipeline-stages)
+- [CD Trigger and Release Process](#cd-trigger-and-release-process)
+- [Celery Worker Deployment](#celery-worker-deployment)
+- [Post-Deployment Verification](#post-deployment-verification)
+- [Rollback Procedure](#rollback-procedure)
+- [Health Checks, Observability, and Alerting](#health-checks-observability-and-alerting)
+- [Backup, Recovery, and Incident Basics](#backup-recovery-and-incident-basics)
 
 ## Environments
 
-Swedeb API uses a four-branch promotion model, but only three branches correspond to deployed environments.
+| Environment | Branch | Role | Published GHCR tags |
+|---|---|---|---|
+| Test | `test` | QA and integration validation | `<version>-test`, `test`, `test-latest` |
+| Staging | `staging` | Pre-production validation | `<version>-staging`, `staging` |
+| Production | `main` | Live service and versioned releases | `<version>`, `<major>`, `<major>.<minor>`, `latest`, `production` |
+
+These are registry tags. The standalone build and checked-in Quadlets default to the local tag `localhost/swedeb-api:staging`; its name does not identify which refs were built or which host is running it.
 
 ## Branch Strategy
 
-This project uses a **four-branch workflow** for controlled progression through environments:
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     BRANCH WORKFLOW STRATEGY                    │
-└─────────────────────────────────────────────────────────────────┘
-
-    Feature Branches
-         │
-         │ PR
-         ▼
-    ┌─────────┐
-    │   dev   │ ← Integration branch (NO auto-builds)
-    └────┬────┘
-         │ PR
-         ▼
-    ┌─────────┐
-    │  test   │ ← Test environment
-    └────┬────┘
-         │ PR
-         ▼
-    ┌─────────┐
-    │ staging │ ← Staging/pre-production testing
-    └────┬────┘
-         │ PR
-         ▼
-    ┌─────────┐
-    │  main   │ ← Production releases (semantic versioning)
-    └─────────┘
-```
-
-| Scope       | Branch    | Build trigger                    | Primary image tags                                        | Operational role                                                   |
-|-------------|-----------|----------------------------------|-----------------------------------------------------------|--------------------------------------------------------------------|
-| Integration | `dev`     | None                             | N/A                                                       | Integration branch only; not an automatically deployed environment |
-| Test        | `test`    | Push or manual workflow dispatch | `{version}-test`, `test`, `test-latest`                   | QA and integration validation                                      |
-| Staging     | `staging` | Push or manual workflow dispatch | `{version}-staging`, `staging`                            | Pre-production validation                                          |
-| Production  | `main`    | Push or manual workflow dispatch | `{version}`, `{major}`, `{minor}`, `latest`, `production` | Release and live service                                           |
-
-Operationally, `test`, `staging`, and `production` are the environments that matter. `dev` remains part of the promotion path, but it is not a deployment target in the current workflow.
+Promote changes through `dev` → `test` → `staging` → `main`. `dev` is the integration branch and has no image build triggered by pushes. Publishing an image does not update a host.
 
 ## Operational Assumptions and Invariants
 
-- The current source of truth for release/build behavior is `.github/workflows/`, `.github/scripts/`, `docker/`, and mounted runtime configuration.
-- The primary delivery artifact is a container image published to `ghcr.io/humlab-swedeb/swedeb-api`.
-- The repository currently targets Podman/Quadlet-style runtime deployment, with Compose files and Docker utilities available as supporting material rather than the primary runbook.
-- Only `test`, `staging`, and `main` trigger CI/CD builds in the current workflow.
-- Production operations should pin a specific backend image tag. Floating production tags such as `latest` should not be treated as the default operational choice.
-- Frontend assets are currently baked into the container image at build time through the Docker build argument `FRONTEND_VERSION`. The runtime image is expected to contain `/app/public/index.html` and `/app/public/.frontend_version`.
-- The current shared build script does not pass `FRONTEND_VERSION` to `docker build`. Unless another build path overrides it, the Dockerfile default applies.
-- Runtime paths inside the container must match the mounted configuration file. If host mounts or directory layouts change, the mounted `config.yml` must change with them.
-- In production, Redis and the Celery worker container must share the same `cache.root_dir` volume as the API container so that ticket artifacts written by the worker are readable by the API.
+- The API and three Celery workers should run the same image and use the same mounted configuration, corpus, and writable ticket cache. Redis stores ticket metadata and counters; workers write result files to the shared cache. The Redis container does not mount that cache.
+- All five containers use the internal Podman network defined by [`swedeb-app.network`](../docker/quadlets/swedeb-app.network). Use the Redis network alias `redis`, not `localhost`, in container connection URLs.
+- The [API Quadlet](../docker/quadlets/swedeb-app.container) maps `127.0.0.1:8198` on the host to port `8092` in the container. `SWEDEB_PORT` sets the listener, not the host binding. If you use the [nginx example](../docker/nginx/riksdagsdebatter.conf), update its upstream to match the installed `PublishPort`; the sample still uses `8098`.
 
 ## Configuration and Secrets Model
 
-### Runtime configuration
+The API and workers read `SWEDEB_CONFIG_PATH` (fallback: `config/config.yml`). The Quadlets set it to `/app/config/config.yml`, mount the service user's `~/configuration/secrets/config.yml` there read-only, and pass in `~/configuration/secrets/.env`. `PYRIKSPROT_` environment variables can override YAML settings. Keep both host files and their credentials out of Git.
 
-At application startup, the API reads configuration from `SWEDEB_CONFIG_PATH`, defaulting to `config/config.yml` if the variable is not set.
+Use [the checked-in config](../config/config.yml) as a key reference, not as a drop-in for the Quadlet mounts:
 
-The checked-in `config/config.yml` defines the main runtime settings, including:
+- Set `development.celery_enabled: true` for the worker-backed deployment and keep `kwic.use_multiprocessing: true` for the dedicated KWIC worker. Set `fastapi.origins` for the deployed clients.
+- The sample uses `redis://redis:6379/0` for `celery.broker_url`, `celery.result_backend`, and `cache.ticket_state_backend_url`. If the ticket-state URL is omitted with Celery enabled, it falls back to the result backend. An explicit Redis ticket-state URL creates a startup dependency even if Celery is off. Use the same `cache.ticket_state_prefix` across the API and workers, and distinct prefixes for deployments sharing Redis.
+- The sample limits pending jobs to eight and ticket files to 2 GiB. Normal ticket expiry is 600 seconds with a 3600-second lifetime cap. Copying an archive retrieval link can extend retention beyond that cap (86400 seconds in the sample); allow disk space for retained downloads and treat the links as bearer credentials.
 
-- metadata version and metadata database path
-- CWB registry directory and corpus name
-- DTM and tagged-frame folders
-- bootstrap speech corpus location
-- cache settings
-- FastAPI allowed origins
-
-In deployed environments, the supported pattern is to mount a configuration file into the container and point `SWEDEB_CONFIG_PATH` at that file. The example Quadlet file under [docker/app.container](../docker/app.container) mounts a read-only `config.yml` into `/app/config/config.yml`.
-
-#### Key configuration sections
-
-The `config.yml` structure includes the following operational sections:
-
-**`metadata`** - Corpus metadata configuration
-- `version` - Metadata schema version (e.g., `v1.1.3`)
-- `database.folder` - Path to metadata database directory
-- `database.name` - SQLite database filename
-
-**`cwb`** - IMS Open Corpus Workbench configuration
-- `registry_dir` - CWB registry directory path
-- `corpus_name` - Target corpus name for KWIC queries
-
-**`corpus`** - Corpus data locations
-- `version` - Corpus version tag (e.g., `v1.4.1`)
-- `dtm.folder` - Document-term matrix data directory
-- `tagged_frames.folder` - Tagged frame input data
-- `bootstrap_corpus_folder` - Prebuilt speech corpus location
-
-**`cache`** - Shared ticket-based paging and export configuration for the async ticketed endpoints
-- `result_ttl_seconds` - Sliding ticket TTL; the expiry window resets on each page or archive access (default: `600`)
-- `max_absolute_lifetime_seconds` - Hard cap on total ticket lifetime from creation, regardless of access activity; expiry from `touch_ticket` is clamped to `created_at + max_absolute_lifetime_seconds` (default: `3600`)
-- `copied_retrieval_url_ttl_seconds` - Retention window applied when a frontend copy-link action calls `POST /v1/downloads/{archive_ticket_id}/copy-link`; this can extend archive and source tickets beyond `max_absolute_lifetime_seconds` so copied retrieval links remain usable (default: `86400`)
-- `cleanup_interval_seconds` - Frequency of automatic cleanup (default: `60`)
-- `max_artifact_bytes` - Maximum total storage for all ticket artifacts in bytes (default: `2147483648` = 2GB)
-- `max_pending_jobs` - Maximum concurrent pending tickets (default: `2`)
-- `root_dir` - Filesystem path for ticket artifact storage (e.g., `/tmp/swedeb-kwic-cache`)
-- `max_page_size` - Maximum page size for paginated results (default: `200`)
-- `artifact_cache_max_entries` - Maximum number of ticket results the API keeps in memory (default: `16`)
-- `artifact_cache_max_bytes` - Maximum total memory for those cached results; the oldest are dropped first, and a result larger than the limit is not cached and is read from disk on each page request (default: `4294967296` = 4 GiB)
-- `ticket_poll_retry_after_seconds` - `Retry-After` hint returned on pending ticket responses so clients back off instead of polling constantly
-- `ticket_state_backend_url` - Shared backend used for ticket metadata and counters; production should point this at the same Redis deployment used by the workers
-- `ticket_state_prefix` - Key prefix for shared ticket metadata; use a deployment-specific namespace when multiple environments share one Redis server
-
-**`cache`** - Bulk archive generation
-- Archive artifacts are stored under `cache.root_dir/archives/` as either `<archive_ticket_id>.jsonl.gz` or `<archive_ticket_id>.zip`, depending on the `archive_format` query parameter
-- Archive artifacts share the same `max_artifact_bytes` capacity pool and normal `result_ttl_seconds` TTL as feather result artifacts unless a retrieval link has been copied; copied links use `copied_retrieval_url_ttl_seconds`, and retained tickets are skipped by capacity eviction until that retention window has passed
-- Tune `copied_retrieval_url_ttl_seconds` and `max_artifact_bytes` together to accommodate the expected retained artifact sizes
-- Prepare responses (`POST .../archive/{ticket_id}`) include a `retrieval_url` of the form `{base_url}/download/{archive_ticket_id}` and an `expires_at` timestamp; these let users or external tools poll or retrieve the archive without re-running the export
-- The retrieval URL is a bearer link (UUID token); no additional authentication is required to poll or download while the ticket is valid — review this policy if authentication is introduced
-
-**`kwic`** - KWIC query and progressive loading settings
-- `use_multiprocessing` - Enable year-range shard parallelism; must be `true` in production and `false` in development/debug mode where `BackgroundTasks` is used
-- `num_processes` - Number of parallel worker processes for multiprocess shard execution (default: `8`)
-- `num_shards` - Number of year-range partitions; must be ≥ `num_processes` for load balancing (default: `24`)
-- `cut_off` - Maximum concordance hits fetched from CWB per query (default: `500000`)
-- `download_wait_timeout_s` - Seconds the download endpoint block-polls for a ticket to reach `READY` before returning `503`; increase for very large queries on slow hardware (default: `300`)
-- `stall_timeout_seconds` - The ticket fails when no shard finishes within this many seconds (default: `600`)
-- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `3300`). The worker also stops the shards 120 seconds before the ticket reaches `cache.max_absolute_lifetime_seconds` (counted from submission, including queue time), so that it can still write the error
-
-**`ngrams`** - N-gram ticket settings
-- `num_processes` - Shard child processes per N-gram ticket (default: `8`)
-- `num_shards` - Year-range partitions per N-gram ticket (default: `32`)
-- `partial_write_interval_seconds` - Minimum seconds between partial-result writes while a ticket runs; the final result is always written (default: `5`)
-- `stall_timeout_seconds` - The ticket fails when no shard finishes within this many seconds (default: `600`)
-- `max_runtime_seconds` - The ticket fails when its shards run longer than this, even while they keep finishing (default: `3300`). The worker also stops the shards 120 seconds before the ticket reaches `cache.max_absolute_lifetime_seconds` (counted from submission, including queue time), so that it can still write the error
-
-When a stall timeout or ceiling is reached, or a shard child dies, the worker stops all shard children of that ticket, marks the ticket as failed ("Failed to generate KWIC results" or "Failed to generate n-gram results") and takes the next ticket.
-
-**`celery`** - Background task queue configuration (required for production ticket execution)
-- `broker_url` - Redis connection URL for task queue
-- `result_backend` - Redis connection URL for result storage
-- `worker_concurrency` - Number of concurrent Celery worker processes
-- `result_expires` - Task result expiration time in seconds
-- `default_queue` - Queue name consumed by the general-purpose Celery worker (default: `celery`)
-- `multiprocessing_queue` - Queue name consumed by the KWIC worker (default: `multiprocessing`)
-- `ngrams_queue` - Queue name consumed by the N-gram worker (default: `ngrams`)
-
-**`fastapi`** - Web API configuration
-- `origins` - CORS allowed origins list
-
-**Operational notes:**
-- The `cache.root_dir` volume must be shared between API and Celery worker containers so ticket artifacts are accessible across processes
-- Cache settings apply globally to all ticket-based endpoints (KWIC, speeches, and word-trend speeches)
-- KWIC ticket artifacts use a per-ticket directory layout: `{cache.root_dir}/{ticket_id}/shard_NNNN.feather` files accumulate atomically during `PARTIAL` status and are merged into `{ticket_id}/merged.feather` at `READY`; the shard files are deleted after merge; the whole directory is removed at TTL expiry. Speeches and word-trend speeches tickets use a single flat feather file per ticket.
-- Archive artifacts are stored as `.jsonl.gz` or `.zip` files under `cache.root_dir/archives/`; this subdirectory is created automatically at startup
-- Both feather and archive artifacts share the same `max_artifact_bytes` capacity pool; size `max_artifact_bytes` to accommodate both (feather files are typically small; a 50k-speech `.jsonl.gz` is approximately 50–200 MB compressed)
-- Partial archive files (`.partial` suffix) written by a failed task are cleaned up automatically on the next startup or background cleanup cycle
-- Cleanup runs automatically at `cleanup_interval_seconds` frequency to remove expired tickets
-- When `ticket_state_backend_url` is set, pending-job counts, artifact-byte limits, and ticket metadata are enforced through that shared backend rather than per-process memory
-- If multiple environments point at the same Redis deployment, `ticket_state_prefix` must differ so ticket state does not collide across environments
-
-### Runtime environment variables
-
-The runtime deployment layer is expected to provide environment variables such as:
-
-- `SWEDEB_CONFIG_PATH`
-- `SWEDEB_DATA_FOLDER`
-- `SWEDEB_IMAGE_TAG`
-- `SWEDEB_PORT`
-- `SWEDEB_HOST_PORT`
-- `SWEDEB_METADATA_FILENAME`
-
-See the archived [ENVIRONMENT_VARIABLE.md](./archive/ENVIRONMENT_VARIABLE.md) for the older variable inventory reference.
-
-### Secrets and credentials
-
-Secrets are split by phase:
-
-- CI credentials: GitHub Actions uses `GITHUB_TOKEN` for repository and package operations, and may use `CWB_REGISTRY_TOKEN` for cross-organization package access during image builds.
-- Runtime secrets: host-specific `.env` files, environment files, and mounted config/secrets should be managed outside the repository.
-
-Do not treat checked-in config files as the place for production secrets. Checked-in config should be treated as repository defaults or examples, not the authoritative production secret store.
-
-### Build-time versus runtime configuration
-
-Keep these concerns separate:
-
-- Build-time: `FRONTEND_VERSION` is a Docker build argument that determines which frontend release is bundled into the image.
-- Runtime: `SWEDEB_*` variables and the mounted `config.yml` determine how the application starts and where it finds its data.
-
-At the time of writing, the checked-in GitHub build workflows use the shared build script, and that script does not explicitly pass `FRONTEND_VERSION` into `docker build`. Any assumed frontend-version policy should therefore be verified against the current Dockerfile and build scripts rather than inferred from branch names alone.
+The registry build uses `GITHUB_TOKEN` by default, or `CWB_REGISTRY_TOKEN` when configured. The credential used by the build script must be able to pull the CWB base image and push to the destination package. Build-time frontend selection is separate from runtime configuration.
 
 ## Data Layout
 
-Operationally, the application depends on mounted corpus assets, registry data, and metadata files that match the configured paths inside the container.
+| Quadlet mount | Container path | What to check |
+|---|---|---|
+| `~/data/v1.4.1` | `/data` (read-only) | `metadata.filename`, `cwb.registry_dir`, `cwb.corpus_name`, `dtm.folder` and `dtm.tag`, `speech.bootstrap_corpus_folder` |
+| `swedeb-kwic-cache` named volume | `/tmp/swedeb-kwic-cache` (writable) | Matches `cache.root_dir` in the API and every worker; `archives/` shares the limit with result files |
+| `/data/swedeb/container_data/www/riksdagen-records-pdf` | `/app/public/pdfs` (read-only, API only) | Host directory exists if keeping this bind mount |
 
-The current checked-in config expects a versioned data layout with these functional groups:
-
-- CWB registry data
-- metadata database
-- DTM artifacts
-- tagged-frame input data
-- speech/bootstrap corpus data
-
-A minimal conceptual layout looks like this:
-
-```text
-/data/
-  registry/
-  swedeb/
-    metadata/
-      riksprot_metadata.vX.Y.Z.db
-    vX.Y.Z/
-      dtm/
-      tagged_frames/
-      speeches/
-        bootstrap_corpus/
-```
-
-The exact host layout is less important than the invariant that mounted paths and `config.yml` agree. If the host uses a different directory structure, update the mounted config rather than assuming the checked-in sample paths are valid everywhere.
-
-Versioning matters operationally:
-
-- metadata version is tracked under `metadata.version`
-- corpus assets are stored under versioned directories
-- deployment should not silently mix incompatible corpus and metadata versions
-
-Redis is treated as ephemeral runtime state. Task queue entries and task execution state are stored in Redis by the Celery integration, but these are short-lived and do not require persistent backup. Redis persistence (`appendonly yes`) is enabled in `docker/redis.container` as a convenience for crash recovery of in-flight tasks, not as a primary data store.
-
-The same Redis deployment now also carries shared ticket-control-plane state when `cache.ticket_state_backend_url` is configured. That state remains ephemeral, but it is operationally important because it holds pending-ticket counts, artifact-byte accounting, and ticket metadata that allow multi-process API instances to observe the same ticket lifecycle.
+Check that paths resolve **inside the container**, including the corpus directory named in the CWB registry. The sample config's `./data/...` paths do not match these mounts as written. Record `metadata.version` and `provenance.corpus_version` separately and keep the corresponding assets together.
 
 ## Build Artifacts
 
-The current build/release process produces these operational artifacts:
+| Build path | What it produces |
+|---|---|
+| [Registry build script](../.github/scripts/build-and-push-image.sh) and [Dockerfile](../docker/Dockerfile) | `ghcr.io/humlab-swedeb/swedeb-api` images. The build installs a wheel from `docker/wheels/` on the CWB base image and downloads the frontend at **build time**. The script does not pass `FRONTEND_VERSION`, so the Dockerfile selects `frontend-staging.tar.gz` from the `frontend-staging` release for all three workflows. |
+| [Standalone Dockerfile](../docker/standalone/Dockerfile) and [`build-image`](../docker/standalone/build-image) | A local Podman image. The build compiles CWB, builds the backend wheel and frontend SPA from separately selected Git refs, and bundles them into the image. No prebuilt CWB image, backend wheel, or frontend release tarball is needed. |
+| [semantic-release](../.releaserc.yml) | A Git tag and GitHub release with notes and a Python wheel from `dist/`. |
 
-| Artifact                | Produced by                                | Location                           | Operational use                    |
-|-------------------------|--------------------------------------------|------------------------------------|------------------------------------|
-| Backend container image | `.github/scripts/build-and-push-image.sh`  | `ghcr.io/humlab-swedeb/swedeb-api` | Deployed runtime artifact          |
-| Python wheel            | `prepare-release-assets.sh` and `uv build` | `dist/` and GitHub release assets  | Release artifact, packaging output |
-| GitHub release notes    | semantic-release                           | GitHub Releases                    | Production release record          |
-| Git tags                | semantic-release                           | Git repository                     | Production version tracking        |
-| Bundled frontend assets | `docker/Dockerfile` during image build     | `/app/public` inside the image     | Frontend served by the API image   |
-
-Environment tag policy is:
-
-- Test: `{version}-test`, `test`, `test-latest`
-- Staging: `{version}-staging`, `staging`
-- Production: `{version}`, `{major}`, `{minor}`, `latest`, `production`
-
-The build script also builds a wheel into `docker/wheels/` as an intermediate step before the Docker build. That intermediate directory is part of the build process, not a runtime artifact to preserve.
+Both images bundle the frontend under `/app/public`. The `.frontend_version` marker records `FRONTEND_VERSION` for the registry build and the frontend branch or tag for the standalone build; it is not a commit SHA.
 
 ## Deployment Flow
 
-The operational deployment path is:
+### Standalone image with rootless Quadlets
 
-1. A workflow builds and publishes the target image tag to GHCR.
-2. The operator selects the correct tag for the target environment.
-3. The target host pulls the new image.
-4. The runtime service is reinstalled or restarted with the intended config and image tag.
-5. Post-deployment verification is performed before the rollout is considered complete.
+Run these steps as the service user, from the host directory containing the [standalone Makefile](../docker/standalone/Makefile) and `build-image`.
 
-Environment-specific expectations:
+1. Provide build settings in `../configuration/secrets/.env` or, if that file is absent, `.env` next to `build-image` (see [`.env.example`](../docker/standalone/.env.example)). The script requires one of these files. `BACKEND_TAG` and `FRONTEND_TAG` default to `staging` and can be set independently. Nonempty environment or Make command-line settings take precedence. Use `make deploy-info` to preview both Git commits. Record both commits from the build output; `EXPECT_COMMIT` checks only the backend.
+2. To update the units, run `make fetch-quadlet`, review the files under `~/configuration/quadlets`, and preserve host-specific values. Commit changes there if the host uses a config repository, then run `make quadlet-install`. This copies the files into `~/.config/containers/systemd` and reloads the user manager without restarting services. `SOURCE_REF` (default `staging`) selects the source for `make fetch` and the Quadlet fetch and diff; it does not select the build refs.
+3. Keep `DEPLOY_IMAGE` and `DEPLOY_TAG` aligned with `Image=` in the API and worker units. For an existing deployment with a known-good image still at that tag, set `BACKEND_SHA` to the approved backend commit and run:
 
-- Test and staging commonly use the floating environment tags (`test`, `staging`) or their versioned equivalents.
-- Production should use a pinned version tag rather than `latest`.
+   ```bash
+   make deploy EXPECT_COMMIT="${BACKEND_SHA:?set BACKEND_SHA to the approved backend commit}"
+   ```
 
-The current FAQ shows the supported Quadlet-oriented update pattern:
+   The deploy compares installed units with `SOURCE_REF`, backs up the current tag, builds the candidate, checks for active work, restarts the API and workers (not Redis), and verifies the result. Missing units or substantive differences stop the deploy. If differences are intentional, review them and run the remaining targets in order: `backup`, `deploy-image`, `check-idle`, `restart`, `verify`. For a first install with no image to back up, install the units, run `systemctl --user start redis.service`, and follow the same sequence without `backup`.
+4. If the build succeeded but `check-idle` stopped the rollout, leave the rollback tag intact. Once the candidate tag is confirmed and the workers are idle, continue with `make check-idle && make restart && make verify` using the same settings. Rerunning `make deploy` would back up the candidate instead of the previous image.
 
-```bash
-podman image pull ghcr.io/humlab-swedeb/swedeb-api:<tag>
-manage-quadlet remove
-manage-quadlet install
-```
+### GHCR image on an existing registry-backed host
 
-Use the environment-appropriate `<tag>`:
+[`manage-target`](../manage-target) supports `staging` and `production`, not `test`. Use `./manage-target staging deploy` for the `staging` tag or `./manage-target production deploy --image-tag <version>` with a pinned production tag. The helper pulls from GHCR and reinstalls the existing deployment through the host's `manage-quadlet`; it does not edit `Image=` or ship config and unit files. Select the matching tag in the host units first. Pulling from GHCR will not update the local image used by the checked-in Quadlets.
 
-- `staging` or `{version}-staging` for staging
-- `test` or `{version}-test` for test
-- a specific release version such as `0.7.0` for production
-
-The repository includes helper scripts for remote Quadlet environments:
-
-- `./manage-target <environment> deploy` pulls the image and recreates the Quadlet deployment.
-- `./push-files <environment> <local file> <remote relative path>` stages selected local files on the remote host, installs them below `/srv/<deploy-service-user>`, and assigns deploy-service-user ownership.
-
-Example staging configuration update:
-
-```bash
-./push-files staging ./config/config.yml configuration/secrets/config.yml
-./manage-target staging manage-quadlet install
-```
-
-`push-files` accepts only relative destination file paths. For staging, `configuration/secrets/config.yml` resolves to `/srv/swedeb_staging/configuration/secrets/config.yml`; absolute paths and `..` components are rejected.
+The remote helpers read `~/.vault/.swedeb-<environment>.env` (mode `0600`). Use [`push-files`](../push-files) to stage reviewed config or unit files separately; its destination is relative to `/srv/<deploy-service-user>`. Check the mounts and paths before activating a new config.
 
 ## CI Pipeline Stages
 
-### Test and staging workflows
-
-The workflows [test.yml](../.github/workflows/test.yml) and [staging.yml](../.github/workflows/staging.yml) follow the same high-level stages:
-
-1. Check out the repository.
-2. Set up Python 3.13.
-3. Install `uv`.
-4. Resolve the version from workflow input or `uv version`.
-5. Authenticate to GHCR.
-6. Run `.github/scripts/build-and-push-image.sh` for the target environment.
-
-### Production workflow
-
-The workflow [release.yml](../.github/workflows/release.yml) adds release-management stages before the image build:
-
-1. Check out the full repository history.
-2. Set up Node.js and Python 3.13.
-3. Install `uv`.
-4. Install `semantic-release` dependencies with `npm ci`.
-5. Run `semantic-release`.
-6. Build and push the production image only if a new release was actually published.
+The [test](../.github/workflows/test.yml) and [staging](../.github/workflows/staging.yml) workflows check out the selected ref, set up Python 3.13 and `uv`, and build and push the environment tags. A supplied `version` changes the tag label, not the source checkout. Neither workflow runs the application test suite or restarts services on a target host.
 
 ## CD Trigger and Release Process
 
-Current triggers are:
+Pushes to `test`, `staging`, and `main` trigger their respective workflows; all three can also be dispatched manually. On `main`, the [release workflow](../.github/workflows/release.yml) checks out full history, installs the Node and Python tooling, and runs semantic-release. It uses Conventional Commits to determine the next version, [prepares the wheel](../.github/scripts/prepare-release-assets.sh), and publishes the release.
 
-- `test.yml`: push to `test`, or manual `workflow_dispatch` with an optional `version`
-- `staging.yml`: push to `staging`, or manual `workflow_dispatch` with an optional `version`
-- `release.yml`: push to `main`, or manual `workflow_dispatch`
-
-The production release process is governed by `.releaserc.yml` and `prepare-release-assets.sh`:
-
-- semantic-release analyzes Conventional Commits on `main`
-- it determines the next release version
-- it updates versioned release artifacts, including `pyproject.toml`
-- `prepare-release-assets.sh` syncs `api_swedeb/__init__.py` and builds the wheel
-- semantic-release publishes the GitHub release and changelog
-- the workflow then builds and pushes the production image with production tags
-
-Operationally, this means:
-
-- test and staging build images directly from the branch state
-- production first creates a formal release, then publishes the deployable image for that release
-
-### Hotfix and emergency release notes
-
-- Prefer the normal promotion path through `dev` → `test` → `staging` → `main` when time allows, so the fix is validated in each environment.
-- If an operationally urgent production issue requires an emergency release, a direct release path to `main` may be used, but the fix should then be reconciled back into the active promotion branches.
-- Use the same release mechanics as normal production releases: a valid Conventional Commit history, semantic-release on `main`, and a pinned production image tag for rollout.
-- Manual `workflow_dispatch` remains available for `test`, `staging`, and `release.yml` when an operator needs to rebuild or publish from the workflow UI rather than waiting for the next branch push.
+The production image step requires `new_release_published == 'true'` and reads `new_release_version` from the semantic-release step. The workflow invokes `npx semantic-release` but does not explicitly set those outputs. Check that the image step ran and that the versioned tag exists in GHCR before starting a registry-backed rollout; a GitHub release alone is not proof of an image push.
 
 ## Celery Worker Deployment
 
-In production (`development.celery_enabled: true`), background tasks are split across three Celery workers deployed as sibling containers to the API. KWIC and N-gram tickets each have their own worker, so a long N-gram ticket does not delay KWIC tickets.
+| User service | Queue | Work |
+|---|---|---|
+| `celery-worker.service` | `celery` | Speeches, word-trend speeches, and queued archive work; concurrency 4 |
+| `multiprocessing-worker.service` | `multiprocessing` | KWIC; one ticket at a time with its own shard pool |
+| `ngrams-worker.service` | `ngrams` | N-grams; one ticket at a time with its own shard pool |
 
-Quadlet files:
+Keep the `celery.*_queue` settings aligned with the units' `--queues=` flags. Install both pool workers before serving their ticket routes. The API and workers start after Redis and are tied to its unit lifecycle. Let Quadlet generate the network dependency from `Network=swedeb-app.network`.
 
-- `docker/quadlets/redis.container`: Redis 7 service; uses `appendonly yes` for AOF persistence
-- `docker/quadlets/celery-worker.container`: default-queue Celery worker for word-trend speeches and other lightweight jobs
-- `docker/quadlets/multiprocessing-worker.container`: solo-pool Celery worker for KWIC tickets on the `multiprocessing` queue (container `swedeb-multiprocessing-worker`)
-- `docker/quadlets/ngrams-worker.container`: solo-pool Celery worker for N-gram tickets on the `ngrams` queue (container `swedeb-ngrams-worker`)
-- `docker/quadlets/swedeb-app.container`: API container
-- `docker/quadlets/swedeb-app.network`: private Podman network shared by the API, the workers and Redis
-
-The default worker starts with:
-
-```
-celery -A api_swedeb.celery_tasks worker --loglevel=info --concurrency=4 --queues=celery
-```
-
-The KWIC and N-gram workers start with:
-
-```
-celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
-celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=ngrams
-```
-
-Each runs one ticket at a time and starts that ticket's shard children itself (`kwic.num_processes` and `ngrams.num_processes`). The children are forked from a fork server that the worker starts on its first ticket and keeps running, so after its first ticket a pool worker shows `catatonit` (PID 1, from `RunInit=true`), the Celery process, the fork server and a `multiprocessing` resource tracker, and while it runs a ticket, the shard children under the fork server. At start-up, the KWIC worker loads only the speech index and the N-gram worker loads nothing; the default worker loads the full corpus.
-
-Workers do not prefetch (`worker_prefetch_multiplier=1`, `worker_disable_prefetch=True` in `api_swedeb/celery_app.py`). A ticket waiting behind a running one stays in Redis, where `redis-cli LLEN <queue>` counts it, and no busy worker holds it. Tasks are acknowledged when they start (`task_acks_late` is not set), so a ticket that is running when its worker restarts is not run again; it stays `pending` or `partial` until it expires.
-
-The worker reads its configuration from `SWEDEB_CONFIG_PATH` during the `worker_init` signal, then calls `configure_celery()` to apply broker and backend URLs. In the Quadlets, `SWEDEB_CONFIG_PATH` is set explicitly to `/app/config/config.yml`, which matches the mounted runtime config path.
-
-The shared image entrypoint executes any explicit container command before falling back to the default Uvicorn startup. This allows the worker Quadlet to run `celery ... worker` while the API container continues to boot the web app by default.
-
-The deployed Celery broker/backend URL must target the Redis container on the shared Podman network, not `localhost`. The checked-in production config uses `redis://redis:6379/0`, and the Redis Quadlet publishes a stable in-network alias `redis` for that purpose.
-
-The API routes KWIC tickets to `celery.multiprocessing_queue`, N-gram tickets to `celery.ngrams_queue`, and ticketed speeches and word-trend speeches to `celery.default_queue`. The queue names in `config.yml` must stay aligned with the `--queues=` arguments in the worker Quadlets. Install `ngrams-worker.container` before deploying an API that routes to `ngrams`; without that worker, N-gram tickets wait in the queue until they expire.
-
-Service dependency order: `redis.service` must be running before `celery-worker.service`, `multiprocessing-worker.service`, `ngrams-worker.service`, and the API service. The API and worker units declare that relationship explicitly, and `BindsTo=` plus `PartOf=` ensure they are restarted when Redis is restarted so their Celery clients reconnect cleanly.
-
-The `Network=swedeb-app.network` setting already makes Quadlet generate the required network dependency. Do not add manual `Requires=` or `After=` lines that reference `swedeb-app.network` directly; that is a Quadlet file name, not a valid systemd unit name.
-
-The API container, the three Celery worker containers, and the Redis container must all be on the same Podman network (`swedeb-app.network`). The API and workers must share a common writable volume mounted at `cache.root_dir` (default: `/tmp/swedeb-kwic-cache`) so that ticket artifacts written by workers are visible to the API when a client polls for results. They must also agree on the same `cache.ticket_state_backend_url` and `cache.ticket_state_prefix` so ticket counters and metadata are shared across processes.
-
-Restarting a KWIC or N-gram worker ends the ticket it is running. Check that both are idle first: their queues are empty and `podman top <container> pid ppid args` shows no process under the fork server. To restart the workers after a deployment:
-
-```bash
-systemctl --user restart multiprocessing-worker.service ngrams-worker.service celery-worker.service
-systemctl --user status multiprocessing-worker.service ngrams-worker.service celery-worker.service
-journalctl --user -u multiprocessing-worker.service -n 100
-journalctl --user -u ngrams-worker.service -n 100
-journalctl --user -u celery-worker.service -n 100
-```
-
-On a host that deploys with `docker/standalone/Makefile`, `make status` shows the containers, queue lengths, pool-worker processes and recent tasks, and `make check-idle` fails while a ticket is queued or running (status `pending` or `partial` in Redis, which covers the time before the shard pool starts and after it ends, when the result is merged and written), while a pool worker has shard children or queued tickets, and when it cannot read Redis. `make deploy EXPECT_COMMIT=<sha>` stops unless the backend commit that `build-image` resolves and builds starts with `<sha>`.
-
-Each shard run is logged by the worker that runs it, for example `n-gram shards starting: 32 shards, 8 processes, years 1867-2022` and `n-gram shards finished in 338.2 s: 32 shards`, or `n-gram shards failed after ...` with the number of shards that finished.
+Before restarting, use `make status` and `make check-idle`. The idle check looks for `pending` and `partial` tickets in Redis, waiting work in the pool queues, and live shard children. Match its `TICKET_STATE_PREFIX` to the runtime config; the check assumes ticket state is in DB 0 of the configured Redis container. Empty queues alone do not mean workers are idle. If a running task is interrupted after acknowledgement, it is not replayed; its ticket can remain pending or partial until it expires.
 
 ### Stuck worker
 
-When tickets stop completing, capture the state before restarting anything; a restart destroys the evidence.
-
-1. Copy `scripts/capture_stuck_worker.sh` to the host (`make fetch` in the standalone build folder downloads it) and run it as the service user:
-
-   ```bash
-   WORKER_CONTAINER=swedeb-ngrams-worker QUEUES="ngrams multiprocessing celery" ./capture_stuck_worker.sh
-   SINCE=-12h ./capture_stuck_worker.sh        # wider log window; default -6h
-   ```
-
-   The script only reads state and writes it to `~/stuck-worker-<timestamp>/`. It looks for the KWIC worker (`*multiprocessing-worker*`) unless `WORKER_CONTAINER` names another container, and measures the `multiprocessing` and `celery` queues unless `QUEUES` is set. It asks for `sudo` once, for the kernel log and `py-spy`, and skips those steps without it.
-2. `py-spy` shows where each worker process is blocked. The script uses `py-spy` from `PATH`; otherwise it extracts the binary from a `py_spy-*.whl` wheel named by `PY_SPY_WHEEL`, or the newest one in the script folder, the current folder, `~` or `~/Downloads`. Nothing is installed in the image.
-3. For analysis, send `01-kernel-oom.txt`, `05-worker-processes.txt`, the `07-py-spy-*` files and `11-redis-llen-*.txt`; add the worker log `08-worker-log.txt` when the question is what the worker last did.
-4. Then restart the worker, for example `systemctl --user restart ngrams-worker.service`.
-
-The worker journal is the record of when each ticket was received and finished. Keep it at least as long as the time between an incident and its analysis: check `journalctl --user --disk-usage` and the `SystemMaxUse=` and `MaxRetentionSec=` settings in `/etc/systemd/journald.conf`. After a deployment, confirm that task lines reach the journal:
+Capture evidence before restarting. Run [`capture_stuck_worker.sh`](../scripts/capture_stuck_worker.sh) as the service user (`make fetch` can download it alongside the standalone tooling):
 
 ```bash
-journalctl --user -u ngrams-worker.service --since -1h --no-pager -o cat | grep -E 'Task .*(received|succeeded|failed)'
+WORKER_CONTAINER=swedeb-ngrams-worker QUEUES="ngrams multiprocessing celery" ./capture_stuck_worker.sh
 ```
+
+The script writes logs, process trees, and Redis queue lengths to `~/stuck-worker-<timestamp>/`. It can also collect kernel OOM logs and `py-spy` traces when the required privileges and tools are available. Review the capture, then restart the affected user service if needed.
 
 ## Post-Deployment Verification
 
-Use verification steps that confirm the running container, the API surface, and the bundled frontend assets.
-
-Recommended checks:
-
-- confirm the service/container is running
-- confirm the expected image tag was deployed
-- check the API docs endpoint
-- verify that the bundled frontend marker file exists and matches expectations
-- review startup logs for configuration or asset errors
-
-Short operator checklist:
-
-- Confirm the expected image tag was pulled and the service restarted cleanly.
-- Confirm `http://localhost:<port>/docs` responds from the target environment.
-- Confirm `/app/public/.frontend_version` exists in the running container and matches expectations.
-- Confirm `/app/public/index.html` exists in the running container.
-- Confirm Redis is running and accepting connections.
-- Confirm the default Celery worker started and shows as `READY` in its logs.
-- Confirm the KWIC (`multiprocessing-worker.service`) and N-gram (`ngrams-worker.service`) workers started and show as `READY` in their logs.
-- Submit at least one ticketed speeches request and one ticketed word-trend speeches request, then confirm status or page retrieval succeeds from the running environment.
-- If pending responses are observed during smoke tests, confirm they return a sensible `Retry-After` value that matches `cache.ticket_poll_retry_after_seconds`.
-- After a bulk archive prepare request, confirm the response includes `retrieval_url` and `expires_at`, and that the retrieval URL (`GET /v1/downloads/{archive_ticket_id}`) is reachable and returns a valid status response.
-- Review recent service logs for startup, configuration, or asset errors before declaring the rollout complete.
-
-For a fuller operator workflow, use [SMOKE_TEST_CHECKLIST.md](./checklists/SMOKE_TEST_CHECKLIST.md).
-
-Useful commands in current operational material:
-
-```bash
-curl http://localhost:<port>/docs
-journalctl --user -u <service-name> -n 200
-journalctl --user -u redis.service -n 50
-journalctl --user -u celery-worker.service -n 100
-podman exec <container> cat /app/public/.frontend_version
-podman exec <container> test -f /app/public/index.html && echo ok
-# Confirm Redis accepts connections:
-podman exec <redis-container> redis-cli ping
-```
-
-The current runtime image does not define a checked-in Docker `HEALTHCHECK`, and this repository does not document a supported `/health` or `/version` endpoint as an operational contract. Use `/docs` plus representative endpoint checks and service logs as the baseline smoke test unless a deployment-specific runbook defines more.
+1. For a standalone rollout, `make verify` compares the API and worker image IDs with the deployment tag, polls `/v1/metadata/start_year`, and checks that both pool workers have an init process as PID 1. Set `API_URL` if the host binding differs from `http://127.0.0.1:8198`. Missing `ready.` lines in the pool workers' journals are warnings, not failures.
+2. Check Redis with `podman exec swedeb-redis redis-cli ping` and look for `ready.` in all three worker journals. Verify `/docs` and the frontend at `/` through the target URL. Check `/app/public/.frontend_version` in the API container against the expected build.
+3. Submit small ticketed KWIC, N-gram, and speeches queries to exercise all three queues. Poll until ready and retrieve a page. Prepare a small bulk archive, poll the returned `retrieval_url`, and append `/download` to fetch the ready file. Use `/docs` and the [smoke-test checklist](./checklists/SMOKE_TEST_CHECKLIST.md) for requests.
 
 ## Rollback Procedure
 
-`TBD`
+On the standalone host, `make backup` tags the image at `DEPLOY_IMAGE:DEPLOY_TAG` as `previous` (the default `ROLLBACK_TAG`) and `pre-<timestamp>`. Use the same deployment settings and confirm the selected rollback tag is the intended image:
 
-The repository does not currently contain a single authoritative rollback runbook for deployed environments.
+```bash
+make check-idle && make rollback
+```
+
+`make rollback` retags the saved image, restarts the API and workers, and runs `make verify`. It has no idle check of its own and restores neither config, Quadlets, nor data. Check those for compatibility and repeat the smoke tests. Registry-backed rollback procedure: `TBD`.
 
 ## Health Checks, Observability, and Alerting
 
-Current observability is basic and service-oriented:
+The images have no container `HEALTHCHECK`, and the API defines no dedicated `/health` endpoint. Use the metadata probe and representative queries. The entrypoint warns if the frontend marker is missing and exits if `/app/public/index.html` is missing.
 
-- `docker/entrypoint.sh` logs startup progress and the bundled frontend version when the marker file is present
-- the entrypoint exits with an error if `/app/public/index.html` is missing
-- operators can use `journalctl` and `podman logs` as the primary first-line log sources
-
-Current practical health signals are:
-
-- the service starts successfully
-- the frontend files exist in `/app/public`
-- the API docs endpoint responds
-
-Alerting is not defined in an authoritative repository runbook at this time.
-
-`TBD`: alert routing, thresholds, ownership, and escalation procedures.
+Start with `make status`, `podman logs`, or `journalctl --user -u <service>`. Monitor queue depth, task errors, worker memory, and ticket-cache disk usage. Keep the worker journals long enough to investigate incidents. Alert thresholds, routing, and escalation: `TBD`.
 
 ## Backup, Recovery, and Incident Basics
 
-`TBD`
-
-The repository does not currently define an authoritative backup/recovery procedure. No in-repo incident runbook currently specifies recovery ordering, restore sources, or data validation steps after restore.
+Redis uses append-only persistence on `redis_data` to survive restarts. That volume and the ticket cache contain transient job state, not the authoritative corpus. The standalone image backup is a local tag, not a backup of data or configuration. Backup schedules, restore sources, and recovery validation: `TBD`.
 
 ## Related Resources
 
-- [DEVELOPMENT.md](./DEVELOPMENT.md) for contributor workflow and local development guidance
-- [archive/ENVIRONMENT_VARIABLE.md](./archive/ENVIRONMENT_VARIABLE.md) as historical variable inventory reference only
-- [FAQ.md](./FAQ.md) for current operational command examples
-- [docker/README.md](../docker/README.md) for image-build details
-- [archive/DEPLOY_PODMAN.md](./archive/DEPLOY_PODMAN.md) and [archive/DEPLOY_DOCKER.md](./archive/DEPLOY_DOCKER.md) as historical references only
-- [archive/TROUBLESHOOTING.md](./archive/TROUBLESHOOTING.md) as historical troubleshooting reference only
+- [Quadlet units](../docker/quadlets/) and [standalone build and deploy tooling](../docker/standalone/)
+- [Smoke-test checklist](./checklists/SMOKE_TEST_CHECKLIST.md) and [developer guide](./DEVELOPMENT.md)

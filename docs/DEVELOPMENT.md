@@ -2,9 +2,7 @@
 
 ## Purpose
 
-This guide is the main developer-facing reference for contributing to the Swedeb API codebase. It focuses on local setup, repository-specific development practices, validation steps, and the workflow contributors are expected to follow while making day-to-day changes.
-
-It is not the deployment or runtime operations runbook. Environment rollout, release flow, rollback, backup, and incident handling belong in [OPERATIONS.md](./OPERATIONS.md).
+Use this guide to set up the Swedeb API locally, find the code you need to change, and validate your changes before opening a pull request.
 
 ## Table of Contents
 
@@ -23,406 +21,182 @@ It is not the deployment or runtime operations runbook. Environment rollout, rel
     - [Commit conventions](#commit-conventions)
     - [Before opening a PR](#before-opening-a-pr)
   - [Database and Migration Workflow](#database-and-migration-workflow)
+  - [Background Task Execution (Ticketed Endpoints)](#background-task-execution-ticketed-endpoints)
   - [Debugging and Troubleshooting](#debugging-and-troubleshooting)
-    - [Background Task Execution (Ticketed Endpoints)](#background-task-execution-ticketed-endpoints)
-  - [Local Debug Modes](#local-debug-modes)
-      - [Step 1 — Start the backend.](#step-1--start-the-backend)
-      - [Step 2 — Configure the frontend dev server to proxy API calls.](#step-2--configure-the-frontend-dev-server-to-proxy-api-calls)
-      - [Step 3 — Start the frontend dev server.](#step-3--start-the-frontend-dev-server)
-    - [Mode 2 — Backend serving a locally built frontend](#mode-2--backend-serving-a-locally-built-frontend)
-      - [Step 1 — Build the frontend.](#step-1--build-the-frontend)
-      - [Step 2 — Start the backend with static files.](#step-2--start-the-backend-with-static-files)
+    - [Local Debug Modes](#local-debug-modes)
   - [Development Best Practices](#development-best-practices)
   - [Related Documents](#related-documents)
 
 ## Audience and Scope
 
-This document is for contributors working in the repository.
-
-It covers:
-
-- local setup and bootstrap
-- repository structure
-- config files used during development and testing
-- common commands for running, testing, formatting, and profiling
-- repository-specific workflow expectations such as branch targets and commit conventions
-
-It does not cover:
-
-- production deployment procedures
-- release or rollback operations
-- runtime monitoring and incident handling
-- endpoint-by-endpoint API documentation
-- detailed CI/CD internals beyond what contributors need to know for day-to-day work
-
-Treat `docs/archive/` as historical reference only, not as the source of truth for current development practice.
+This guide is for repository contributors. Use [OPERATIONS.md](./OPERATIONS.md) for deployment, releases, and runtime operations. Treat `docs/archive/` as historical reference.
 
 ## Prerequisites
 
-- Python 3.13
-- `uv`
-- access to local corpus and metadata assets if you want to run the app against non-test data
-- Docker or Podman only if you are working on container-related development tasks
-- optional: graphify, a local code graph that AI coding agents query (`make install-graphify`, installed as a uv tool outside the project `.venv`)
-
-Helpful references:
-
-- [.python-version](../.python-version)
-- [pyproject.toml](../pyproject.toml)
-- [README.md](../README.md)
+- Python 3.13 and `uv`. [pyproject.toml](../pyproject.toml) sets Python 3.13 as the minimum.
+- Git and GNU Make for the contributor commands below.
+- Corpus Workbench (CWB), including `cqp` on `PATH`, plus local corpus and metadata assets for data-backed queries and tests. The `cwb-ccc` Python dependency provides the `ccc` wrapper.
+- Redis only for Redis-backed ticket state or Celery workers. Docker or Podman is optional for running Redis or testing containers.
 
 ## Local Setup
 
-1. Clone the repository and enter it.
-2. Install the project and development dependencies.
-3. Confirm or override the config file you want to use for local runs.
-4. Start the API locally.
+1. Clone the repository, install the development dependencies, and set up the Git hooks once:
 
-Recommended setup:
+   ```bash
+   git clone https://github.com/humlab-swedeb/swedeb-api.git
+   cd swedeb-api
+   uv sync --extra dev
+   make install-hooks
+   ```
 
-```bash
-git clone https://github.com/humlab-swedeb/swedeb-api.git
-cd swedeb-api
-uv sync --extra dev
-make install-hooks
-uv run uvicorn main:app --reload
-```
+2. From the repository root, copy the debug config to the ignored `tmp/` directory:
 
-`make install-hooks` is a one-time step. It installs the pre-commit hook that checks the AI instruction files on every commit (see [Code Quality Checks](#code-quality-checks)). When graphify is installed, it also installs graphify's Git hooks, which rebuild the local code graph in `graphify-out/` after each commit, checkout, merge and rebase. `make update-graphify` rebuilds the graph by hand.
+   ```bash
+   mkdir -p tmp
+   cp config/debug.config.yml tmp/local.config.yml
+   ```
 
-`make semantic-graphify` adds Markdown documents and community names to the graph. It calls an OpenAI-compatible LLM server, set with `REPO_SCRIPTS_DEFAULT_PROVIDER_TYPE`, `REPO_SCRIPTS_DEFAULT_PROVIDER_BASE_URL`, `REPO_SCRIPTS_DEFAULT_MODEL` and `REPO_SCRIPTS_DEFAULT_PROVIDER_KEY` in the environment or in the git-ignored `.env`; the script header lists its options. `make status` is a read-only check of the graph, the Git hooks, the generated rules and branch promotion, and prints the command for each action needed.
+   Set the data paths and, if running without Redis, clear the ticket-state URL as described in [Local Configuration](#local-configuration).
 
-The local API docs are then available at:
+3. Start the API with reload enabled:
 
-- `http://127.0.0.1:8000/docs`
-- `http://127.0.0.1:8000/redoc`
+   ```bash
+   SWEDEB_CONFIG_PATH=tmp/local.config.yml make run
+   ```
 
-If you are only running tests, the repository already contains test data and `tests/config.yml`.
+   Open [Swagger UI](http://127.0.0.1:8000/docs) or [ReDoc](http://127.0.0.1:8000/redoc). For data-backed work, also run a query that uses the assets you configured. Loading the API docs alone does not check the corpus.
+
+If you use graphify, `make install-graphify` installs it outside `.venv` and sets up its Git hooks. Those hooks rebuild the code graph after commits, checkouts, merges, and rebases. Use `make update-graphify` to rebuild it manually or `make status` for a read-only check. `make semantic-graphify` makes LLM calls to add document and community information; see the [script header](../scripts/dev/semantic-graphify.sh) for configuration.
 
 ## Local Configuration
 
-The application reads configuration from `SWEDEB_CONFIG_PATH`, defaulting to `config/config.yml` when the variable is not set.
+`SWEDEB_CONFIG_PATH` selects the YAML file. Without it, the API loads [config/config.yml](../config/config.yml), which enables Celery and points at the container hostname `redis`. Start local runs from the repository root so the relative data paths resolve as intended.
 
-Relevant config files:
+- Set `metadata.filename`, `cwb.registry_dir`, `dtm.folder`, and `speech.bootstrap_corpus_folder` to match your local assets. Use the versions and paths in [config/debug.config.yml](../config/debug.config.yml) as a starting point. The [sample-data repository](https://github.com/humlab-swedeb/sample-data) produces the corpus assets; check that the CWB registry entry points at the local CWB files.
+- The debug config disables Celery and KWIC multiprocessing, but the API still connects to Redis at startup for ticket state. To run one API process without Redis, keep `development.celery_enabled: false` and set `ticket_state_backend_url` to `""` under `cache` in your local YAML.
+- Each local stack needs its own writable `cache.root_dir` and, if sharing a Redis instance, a distinct `cache.ticket_state_prefix`.
 
-- `config/config.yml`: default checked-in runtime config
-- `config/debug.config.yml`: alternate checked-in config for development use
-- `tests/config.yml`: test config
+[tests/conftest.py](../tests/conftest.py) renders the pytest session config and CWB registry under `tests/output/`. Data-backed tests expect local assets in `tests/test_data/` at the versions in [tests/test.env](../tests/test.env); those assets are not in Git. Provisioning instructions for those test assets are TBD. The checked-in [tests/config.yml](../tests/config.yml) is separate from the generated session config and is the default for the ticket load-test script.
 
-Useful patterns:
-
-```bash
-export SWEDEB_CONFIG_PATH=config/debug.config.yml
-uv run uvicorn main:app --reload
-```
-
-Development rules for config work:
-
-- initialize config through `get_config_store().configure_context(...)`
-- use `ConfigValue("...").resolve()` for config reads
-- when adding config keys, update both `config/config.yml` and `tests/config.yml`
-- update `config/debug.config.yml` too when local developer behavior should change rather than relying on runtime defaults
-- in tests, patch `api_swedeb.core.configuration.inject.get_config_store` rather than relying on the module-level alias
-- `config/debug.config.yml` sets `development.celery_enabled: false` and `kwic.use_multiprocessing: false`; this keeps local development free of a Redis dependency and allows the VS Code debugger to attach directly to KWIC execution
-
-Important ticket-related config keys in the current runtime:
-
-- `cache.ticket_poll_retry_after_seconds`: backend hint used for `Retry-After` on pending ticket responses
-- `cache.ticket_state_backend_url`: shared ticket metadata backend; set this to Redis when you want to validate multi-process behavior locally
-- `cache.ticket_state_prefix`: key namespace for the shared ticket-state backend; use a distinct prefix if multiple local stacks point at the same Redis instance
-
-Test configuration is also managed dynamically in [tests/conftest.py](../tests/conftest.py), which generates session-scoped test config and registry files for some test paths.
+When adding a key, update `config/config.yml`, [tests/templates/config.yml.jinja](../tests/templates/config.yml.jinja), and `tests/config.yml`. Update the debug config if local runs need a different value. Initialize the store with `get_config_store().configure_context(...)` before reading through `ConfigValue("...").resolve()`. Avoid the module-level `configure_context` alias; it is bound at import time and bypasses patches to `api_swedeb.core.configuration.inject.get_config_store`.
 
 ## Project Structure
 
-The main repository areas contributors usually touch are:
-
 ```text
 api_swedeb/
-  api/v1/endpoints/   API routes
-  api/services/       service layer
-  api/dependencies.py singleton dependency wiring
-  core/               config, CWB, corpus loading, KWIC, n-grams
-  mappers/            domain/dataframe to schema transforms
-  schemas/            request/response models
-  legacy/             archived fallback runtime
-  workflows/          offline or build-time workflows
+  app.py               FastAPI factory and lifespan
+  api/v1/endpoints/    API routes
+  api/services/        services, including CorpusLoader and ResultStore
+  api/container.py     app-scoped service construction
+  api/dependencies.py  FastAPI dependency providers
+  core/                configuration, CWB, and query logic
+  mappers/             domain and DataFrame-to-schema transforms
+  schemas/             request and response models
+  workflows/           offline corpus builds
 tests/
-  api_swedeb/         active runtime tests
-  integration/        integration tests
-  legacy/             legacy-only tests
-docs/
-  DEVELOPMENT.md      developer guide
-  OPERATIONS.md       operations/runbook guide
-  DESIGN.md           architecture and design context
+  api_swedeb/          tests mirroring the runtime package
+  integration/         tests that exercise components together
+  regression/          bug and parity checks
+  legacy/              remaining legacy codec coverage
 ```
 
-Repository-specific architectural conventions:
-
-- keep routers thin
-- keep business logic in services or core modules
-- keep mappers pure
-- avoid pass-through util wrappers
-- use `api_swedeb/legacy/` only for explicit legacy-runtime work
+For a new service, add it to `AppContainer` and expose it through a `get_*_service` dependency. `api_swedeb/legacy/` contains only `__init__.py`; the old fallback runtime was removed.
 
 ## Common Development Commands
 
+| Command | Use it to |
+|---|---|
+| `make run` or `uv run uvicorn main:app --reload` | Start the API with the active config. |
+| `uv run pytest tests/api_swedeb/api/` | Check API-layer changes; narrow the path further when possible. |
+| `uv run pytest tests/` or `make test` | Run the regular suite. Pytest excludes benchmarks by default. |
+| `make coverage` | Generate XML and HTML coverage reports. This target suppresses pytest's exit status; run pytest separately to check for failures. |
+| `uv run make profile-kwic-pyinstrument` | Put `pyinstrument` on `PATH` for the Make target and write a KWIC profile to `tests/output/`. The profiler uses `config/config.yml` by default. |
+
+## Code Quality Checks
+
+- `make tidy` formats `api_swedeb/` and `tests/` with Black and isort at 120 columns.
+- `make lint` runs `tidy`, `ruff`, `pylint`, and both instruction checks. Ruff uses `--fix`, so review the changes after running it.
+- `make notes` lists `FIXME`, `XXX`, and `TODO` markers.
+
 ```bash
-uv run uvicorn main:app --reload
-uv run pytest tests/
-make run
-make test
-make coverage
-make clean-dev
-make profile-kwic-pyinstrument
-python scripts/loadtest_ticket_deployments.py --output tests/output/loadtest_ticket_deployments.json
+make check-claude-rules check-instruction-refs
 ```
 
-To start the KWIC and N-gram workers for production-mode testing (requires a running Redis), run each in its own terminal:
+Both instruction checks are read-only. [Pre-commit](../.pre-commit-config.yaml) checks paths on every commit and checks generated rules when the relevant files change. The [AI Instructions Check workflow](../.github/workflows/instructions-check.yml) runs both checks on pull requests. After editing `.github/instructions/`, run `make claude-rules` and include the generated `.claude/rules/` changes.
+
+[pyproject.toml](../pyproject.toml) configures Pyright and mypy. Standard repository-wide type-check command: TBD.
+
+## Development Workflow
+
+### Branch and PR flow
+
+Branch from `dev` and open pull requests back to `dev`. The `test`, `staging`, and `main` branches are for promotion; see [OPERATIONS.md](./OPERATIONS.md).
+
+### Commit conventions
+
+Use Conventional Commits, for example `fix(metadata): resolve speaker lookup` or `docs(dev): update local setup`. Use a `BREAKING CHANGE:` footer when needed; [semantic-release](../.releaserc.yml) reads it when determining the next version.
+
+### Before opening a PR
+
+1. Run targeted tests for the changed behavior. Widen the run if changes cross router, service, config, or corpus boundaries.
+2. Run `make tidy` before committing. Use `make lint` for the broader quality checks.
+3. Keep schemas, services, routes, and their tests in sync. Update this guide for local workflow changes and [OPERATIONS.md](./OPERATIONS.md) for deployment changes.
+
+## Database and Migration Workflow
+
+There is no application migration workflow. The API reads a versioned SQLite metadata database and prebuilt corpus files. Keep `metadata.version` and `provenance.corpus_version` consistent with their respective assets.
+
+- Use `make sqlite-db` or `make sqlite-test-db` to inspect the local or test metadata database. Check that the database exists first; these targets open the file for the Makefile's `METADATA_VERSION`, not the active YAML config.
+- Use `make build-test-speech-corpus` or `make build-speech-corpus` only when changing corpus build outputs. Both delete and rebuild their output directory. Review the paths and version variables in the [Makefile](../Makefile) first; the non-test target's defaults point to a machine-specific sample-data checkout.
+
+## Background Task Execution (Ticketed Endpoints)
+
+With `development.celery_enabled: false`, KWIC, n-gram, speeches, and word-trend speeches tickets run through FastAPI `BackgroundTasks`; use the API debugger. Keep `kwic.use_multiprocessing: false` to debug KWIC without shard child processes.
+
+To exercise the worker-backed paths locally, start Redis (for example, `docker run --rm -p 127.0.0.1:6379:6379 redis:7-alpine`). In your local config, enable Celery and set `celery.broker_url`, `celery.result_backend`, and `cache.ticket_state_backend_url` to the local Redis URL. Use the same `SWEDEB_CONFIG_PATH` and artifact directory for the API and workers. Enable `kwic.use_multiprocessing` if testing KWIC sharding.
+
+With the default queue names, run each worker you need in a separate terminal with that config exported:
 
 ```bash
 uv run celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=multiprocessing
 uv run celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=ngrams
-```
-
-With `development.celery_enabled: true` and no `ngrams` worker running, N-gram tickets stay pending.
-
-To start Redis locally:
-
-```bash
-docker run --rm -p 6379:6379 redis:7-alpine
-```
-
-To start the default queue worker used by ticketed speeches and word-trend speeches in production-mode testing:
-
-```bash
 uv run celery -A api_swedeb.celery_tasks worker --loglevel=info --concurrency=4 --queues=celery
 ```
 
-Additional useful commands:
+The queues serve KWIC (`celery.multiprocessing_queue`), n-grams (`celery.ngrams_queue`), and speeches, word-trend speeches, and Celery archive tasks (`celery.default_queue`), respectively. If a ticket stays pending, check that a worker consumes its queue. [`run_shards`](../api_swedeb/core/process_pool.py) uses a fork server, so shard callables must be importable by module path and their arguments and results picklable. Set the limits with `stall_timeout_seconds` and `max_runtime_seconds` under `kwic` or `ngrams`.
 
-```bash
-make sqlite-db
-make sqlite-test-db
-make build-test-speech-corpus
-make build-speech-corpus
-```
-
-Use the build-related targets only when your work touches corpus build pipelines, speech corpus generation, or metadata inspection.
-
-## Code Quality Checks
-
-Primary checks:
-
-```bash
-make tidy
-make ruff
-make pylint
-make notes
-```
-
-What they do:
-
-- `make tidy`: runs Black and isort
-- `make ruff`: runs Ruff with `--fix`
-- `make pylint`: runs pylint over the main source folders
-- `make notes`: finds `FIXME`, `XXX`, and `TODO` markers
-
-AI instruction files have two read-only checks. `make lint` runs both after `tidy`, `ruff` and `pylint`; the pre-commit hook runs both on each commit, and the `AI Instructions Check` workflow runs both on every pull request.
-
-```bash
-make check-claude-rules     # .claude/rules/ matches .github/instructions/
-make check-instruction-refs # paths and links in instruction files exist
-```
-
-`.claude/rules/` is generated. After editing `.github/instructions/`, run `make claude-rules` and commit both.
-
-The standard pre-PR baseline is:
-
-1. run targeted tests for the changed area
-2. run broader tests if the change crosses service, config, router, or corpus boundaries
-3. run `make tidy`
-
-Type-check configuration exists in [pyproject.toml](../pyproject.toml), but the repository does not currently define a single standard type-check command in the documented development workflow.
-
-## Development Workflow
-
-Use the normal contributor path unless the task explicitly targets release or operations work.
-
-At a high level, development flows into `dev`, while promotion beyond `dev` proceeds through `test`, `staging`, and `main`. Contributors should usually think in terms of preparing a clean change for `dev`; environment promotion and deployment remain operational concerns documented in [OPERATIONS.md](./OPERATIONS.md).
-
-### Branch and PR flow
-
-- create feature or fix branches from `dev`
-- open pull requests back to `dev`
-- treat `test`, `staging`, and `main` as promotion branches rather than day-to-day feature branches
-
-Quick branch reference:
-
-- `dev`: default integration branch for development work
-- `test`, `staging`, `main`: promotion and release branches
-
-Detailed environment promotion belongs in [OPERATIONS.md](./OPERATIONS.md), not here.
-
-### Commit conventions
-
-Use Conventional Commits:
-
-```text
-<type>[optional scope]: <description>
-```
-
-Common examples:
-
-- `feat: add new API endpoint`
-- `fix: resolve metadata lookup issue`
-- `docs: update development guide`
-- `chore: update dev tooling`
-- `feat!: change kwic response shape`
-
-Use a `BREAKING CHANGE:` footer when needed.
-
-### Before opening a PR
-
-- run the relevant tests locally
-- run `make tidy`
-- keep schema, service, route, and test changes in sync
-- update `docs/DEVELOPMENT.md` if setup, commands, config guidance, or workflow expectations changed
-- update `docs/OPERATIONS.md` instead if the change affects runtime environments or deployment behavior
-
-## Database and Migration Workflow
-
-There is no formal application migration framework documented in this repository.
-
-Instead, development typically works with:
-
-- versioned metadata stored in SQLite
-- versioned corpus assets
-- configuration changes that point the application at the correct versions and paths
-
-Developer implications:
-
-- inspect metadata databases with `make sqlite-db` and `make sqlite-test-db`
-- keep metadata and corpus versions aligned with config values
-- treat changes to metadata expectations and corpus layout as data/config work, not ORM migration work
-- when changing config keys or expected config structure, update both `config/config.yml` and `tests/config.yml`
-
-If your change affects speech corpus build outputs, use the speech-corpus build targets in the `Makefile` and validate the affected tests.
-
-## Background Task Execution (Ticketed Endpoints)
-
-The async ticketed endpoints all use one of two execution paths, controlled by `development.celery_enabled` in the active config file.
-
-| Endpoint family | Development mode (`celery_enabled: false`) | Production mode (`celery_enabled: true`) | Redis required in production |
-|------|--------|-----------|----------------|
-| KWIC | FastAPI `BackgroundTasks` in the API process | Celery `multiprocessing` queue on a dedicated solo worker, `kwic.num_processes` shard children | Yes |
-| N-grams | FastAPI `BackgroundTasks` in the API process, one process | Celery `ngrams` queue on a dedicated solo worker, `ngrams.num_processes` shard children | Yes |
-| Speeches | FastAPI `BackgroundTasks` in the API process | Celery `default_queue` on the general-purpose worker | Yes |
-| Word-trend speeches | FastAPI `BackgroundTasks` in the API process | Celery `default_queue` on the general-purpose worker | Yes |
-
-**Development mode** is the default for local work. No Redis or Celery worker is needed unless you are specifically validating the shared-state or worker-backed path. Breakpoints in the ticket service code run in the FastAPI process.
-
-**Production mode** requires Redis and the staged Celery topology: a default-queue worker, a KWIC worker and an N-gram worker. KWIC submits to `celery.multiprocessing_queue`, N-grams to `celery.ngrams_queue`, and ticketed speeches and word-trend speeches to `celery.default_queue`. The KWIC and N-gram workers run shards through `api_swedeb/core/process_pool.py::run_shards`, which fails the ticket on a dead shard child, after `stall_timeout_seconds` without a finished shard, or after `max_runtime_seconds` (both under `kwic` and `ngrams`). Shard functions run in children started by a fork server, so they must be importable by module path, and their arguments and results must be picklable. Shared ticket metadata and counters come from `cache.ticket_state_backend_url` when configured.
-
-When testing the async endpoints manually, respect the backend `Retry-After` hint on pending responses instead of polling at a fixed interval. The hint is controlled by `cache.ticket_poll_retry_after_seconds`.
-
-Debugging in production mode: attach the debugger to the relevant Celery worker process instead of the FastAPI process, or switch to development mode temporarily.
+When polling manually, follow the `Retry-After` hint on pending responses (`cache.ticket_poll_retry_after_seconds`). For worker-backed execution, attach to the worker you are testing rather than the API process.
 
 ## Debugging and Troubleshooting
 
-Useful first checks during development:
-
-- confirm the API starts and `/docs` loads
-- run the narrowest relevant pytest target first
-- inspect [tests/conftest.py](../tests/conftest.py) when config-driven tests behave unexpectedly
-- use `make clean-dev` to remove build and test artifacts before retrying a broken local environment
-
-Repository-specific troubleshooting notes:
-
-- if a fixture or object resolves `ConfigValue(...)` too early, ensure the config store is configured before construction
-- if a change affects CWB or KWIC performance, profile it with `make profile-kwic-pyinstrument`
-- if a change affects test data or metadata-driven behavior, compare `config/config.yml`, `tests/config.yml`, and the generated test config path in `tests/output/`
-- if a change affects ticket lifecycle behavior across processes, run the focused integration coverage in `tests/integration/test_multi_process_ticket_validation.py` before widening scope
-- use `python scripts/loadtest_ticket_deployments.py --output tests/output/loadtest_ticket_deployments.json` when you need a repeatable staged load comparison for the current ticket-control-plane behavior
-- use `/docs` and `/redoc` to confirm request/response contracts quickly during API work
+- **API fails to start with a Redis error:** check the ticket-state URL in the active config. Disabling Celery does not disable a configured ticket-state backend.
+- **Config-driven tests differ from local runs:** inspect the generated `tests/output/config.yml` and registry, not just `tests/config.yml`. For `ConfigValue` errors, check that the store is initialized before constructing the object that reads it.
+- **Ticket state differs across processes:** start with the [shared ticket-state integration tests](../tests/integration/test_multi_process_ticket_validation.py). For a synthetic one- versus two-worker comparison, run `uv run python scripts/loadtest_ticket_deployments.py`. It uses file-backed test state, not Redis.
+- **Stale local artifacts:** `make clean-dev` removes build and test artifacts, including `tests/output/`.
 
 ### Local Debug Modes
 
-Two non-Docker modes for running the backend with the VS Code debugger (F5 / **Run and Debug** panel), avoiding a separate `uvicorn` terminal command.
-
-`.vscode/launch.json` defines two named configurations:
-
-- **FastAPI: backend only** — API on `http://localhost:8000`, no static files served; pair with the frontend dev server
-- **FastAPI: backend + static frontend** — API + locally built frontend assets mounted at `/public`
-
-Both configs load `config/debug.config.yml` via `SWEDEB_CONFIG_PATH`. `--reload` is intentionally omitted — uvicorn's file-watcher forks a child process that the debugger does not follow, so breakpoints would never be hit. Restart the debug session manually after code changes.
-
-------------------
+Choose a configuration in VS Code's **Run and Debug** panel and press F5. All four FastAPI entries in [.vscode/launch.json](../.vscode/launch.json) load `config/debug.config.yml`. Start Redis for that config as checked in, or point the launch entry at your Redis-free local YAML. The **(8053)** entries omit `--reload`; use them for breakpoints and restart after editing Python. The **with HMR** entries use port 8000 and `--reload`.
 
 ### Mode 1 — Backend with a separate frontend dev server
 
-Use when iterating on backend and frontend simultaneously and you want hot-reload on both sides.
-
-#### Step 1 — Start the backend.
-Select **FastAPI: backend only** and press F5. The API starts on `http://localhost:8000` with reload enabled.
-
-#### Step 2 — Configure the frontend dev server to proxy API calls.
-The Quasar dev server runs on port 8080. By default, `process.env.API` is `/v1` (same-origin), so API calls will not reach the backend. Add a proxy to the `devServer` block in `quasar.config.js`:
-
-```js
-devServer: {
-  // ...existing options...
-  proxy: {
-    '/v1': {
-      target: 'http://localhost:8000',
-      changeOrigin: true,
-    },
-  },
-},
-```
-
-This is a local convenience change. Do not commit the proxy config unless the project intentionally adopts it.
-
-#### Step 3 — Start the frontend dev server.
-
-```bash
-cd ../swedeb_frontend
-pnpm dev
-```
-
-The browser opens at `http://localhost:8080`. API requests are proxied to the backend.
-
-------------------
+1. Start **FastAPI: backend only with HMR** to match the frontend's default API proxy on port 8000. If using **FastAPI: backend only (8053)** for breakpoints, change the existing proxy target in the frontend's `quasar.config.js` to `http://localhost:8053` for your session.
+2. With the [frontend repository](https://github.com/humlab-swedeb/swedeb_frontend) checked out next to the API and its dependencies installed, run `pnpm dev` there. Open [localhost:8080](http://localhost:8080). Quasar already proxies `/v1` to the API unless `USE_API_PROXY` disables the proxy.
 
 ### Mode 2 — Backend serving a locally built frontend
 
-Use when you want to test the complete app as a single origin without Docker.
-
-#### Step 1 — Build the frontend.
-
-```bash
-cd ../swedeb_frontend
-pnpm build
-```
-
-This produces `dist/spa/` inside the `swedeb_frontend` directory.
-
-#### Step 2 — Start the backend with static files.
-Select **FastAPI: backend + static frontend** and press F5. The launch config sets `STATIC_DIR` to `<workspace>/../swedeb_frontend/dist/spa`. `main.py` passes it to `create_app(static_dir=...)`, which mounts the assets at `/public`.
-
-Open `http://localhost:8000/public/index.html` in a browser. All API and frontend traffic is served from the same origin on port 8000.
+1. Run `pnpm build` in the sibling `swedeb_frontend` checkout. It writes the bundle to `dist/spa/`.
+2. Start **FastAPI: backend + static frontend (8053)** and open [localhost:8053](http://localhost:8053/). The **with HMR** variant serves [localhost:8000](http://localhost:8000/). Both pass the built assets through `STATIC_DIR`; FastAPI mounts the SPA at `/` after registering the API routes. `/public/index.html` redirects to `/`.
 
 ## Development Best Practices
 
-- Use Conventional Commits so release automation and changelog generation remain predictable.
-- Treat `dev` as the normal integration target for development work.
-- Validate changes locally before opening a PR, starting with targeted tests and then broader checks when needed.
-- Keep code, tests, and developer documentation in sync when local workflow or setup expectations change.
+- Keep routers thin: call a service, map its result, and return a schema. Keep business logic in services or `core/`, and keep mappers pure. Avoid utility wrappers that only forward a service call.
+- Build CQP queries through [the compiler](../api_swedeb/core/cwb/compiler.py), not in routers or services. For performance changes, measure the affected path before and after the edit.
 
 ## Related Documents
 
 - [README.md](../README.md) for project overview and quick start
 - [DESIGN.md](./DESIGN.md) for architecture and design context
+- [TESTING.md](./TESTING.md) for test selection and fixtures
 - [OPERATIONS.md](./OPERATIONS.md) for deployment and runtime operations
 - [AGENTS.md](../AGENTS.md) for repository-specific coding and testing expectations
-- `docs/TESTING.md` is not present yet; use [AGENTS.md](../AGENTS.md), [tests/conftest.py](../tests/conftest.py), and the test tree for current test-specific guidance
