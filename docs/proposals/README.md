@@ -9,7 +9,6 @@ The status reflects proposal-tree placement: root-level proposals are **Proposed
 | Proposal | Status | Decision summary |
 |---|---|---|
 | [Download metadata documentation](./DOWNLOAD_METADATA_DOCUMENTATION.md) | Proposed | Keep `manifest.json` as the machine-readable record and add backend-generated human-readable download provenance without wrapping JSONL or CSV exports. |
-| [N-Gram Ticketed Speech Archive](./NGRAM_TICKETED_SPEECH_ARCHIVE.md) | Proposed | Add an asynchronous ticketed download for speech texts associated with n-gram search results by reusing the existing speech-archive flow. |
 | [Isolate and Bound N-Gram Ticket Execution](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md) | Proposed | The confirmed pool hang is fixed (#405). Next, separate N-gram and KWIC workers, cap N-gram processes, add time limits and a query size limit, and move blocking handlers off the event loop. |
 | [Query Execution Architecture for KWIC and N-Gram](./QUERY_EXECUTION_ARCHITECTURE.md) | Proposed | Record query costs, admit queries by estimated cost, reuse identical results, set one host resource budget, run one execution path everywhere, and choose the N-gram execution method from a measured spike. |
 | [Split N-Gram Compute And Display Forms](./N_GRAM_SPLIT_COMPUTE_DISPLAY_FORM.md) | Proposed | Ignore delimiters when counting n-grams while preserving the original surface form for display and downloads. |
@@ -30,6 +29,7 @@ The status reflects proposal-tree placement: root-level proposals are **Proposed
 |---|---|---|
 | [Add Celery and Redis for Background Task Execution](./done/ADD_CELERY_AND_REDIS.md) | Done | Use Celery and Redis for long-running background ticket execution, beginning with KWIC and supporting future asynchronous workloads. |
 | [Create Merged Speech JSON Corpus](./done/IMPROVED_SPEECH_STORAGE.md) | Done | Consolidate per-protocol utterance JSON archives into a merged speech-level corpus for faster retrieval. |
+| [N-Gram Ticketed Speech Archive](./done/NGRAM_TICKETED_SPEECH_ARCHIVE.md) | Done | Add an asynchronous ticketed download for speech texts associated with n-gram search results by reusing the existing speech-archive flow. |
 | [KWIC Async Archive Export](./done/KWIC_ASYNC_ARCHIVE_EXPORT.md) | Done | Move large KWIC exports to a background archive job and provide a retrieval URL for the result. |
 | [Merged Speech Corpus for Fast Retrieval](./done/MERGED_SPEECH_CORPUS_DESIGN.md) | Done | Use a versioned Feather/Arrow speech-level corpus and lookup indexes to improve retrieval without adding a database service. |
 | [Multiuser Usage Assessment](./done/MULTIUSER_USAGE_ASSESSMENT.md) | Done | Harden ticket execution for single- and multi-process deployments before treating it as reliable for multi-user use; defer horizontal scaling. |

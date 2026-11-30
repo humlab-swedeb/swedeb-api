@@ -2,7 +2,7 @@
 
 ## Status
 
-- Proposed feature / change request
+- Status: Completed
 - Scope: n-gram backend archive flow, generic archive reuse, and frontend download wiring
 - Goal: allow users to request a ticketed download of all speeches related to an n-gram search
 
@@ -206,4 +206,4 @@ This keeps the query path lean, matches the current architecture, and avoids mix
 - [x] Wire frontend n-gram speech archive action in `src/stores/nGramDataStore.js`
 - [x] Add copy-link retention call for the new archive flow
 - [x] Add backend tests for prepare, extraction, archive generation, and empty-source behavior
-- [ ] Add frontend validation for archive start, poll, and download flow
+- [x] Add frontend validation for archive start, poll, and download flow (`swedeb_frontend/src/stores/__tests__/nGramDataStore.spec.js`)
