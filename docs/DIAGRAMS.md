@@ -1,14 +1,16 @@
 # Design Diagrams
 
-This document collects architecture and design diagrams for the Swedeb API: sequence diagrams, state diagrams, component diagrams, and other visual documentation of system behavior and structure.
+These diagrams show how the Swedeb API serves searches, pages results, and prepares downloads. They describe the current runtime, including compatibility routes where marked. See [DESIGN.md](DESIGN.md) for design rationale and [OPERATIONS.md](OPERATIONS.md) for deployment details.
 
-Diagrams here describe the **current or proposed active runtime**. Historical diagrams belong in `docs/archive/`. Proposal-specific diagrams may live in `docs/proposals/` alongside the relevant proposal and be promoted here once implemented.
+- **Search**: [Progressive KWIC](#progressive-kwic-loading), [Word Trends](#synchronous-word-trends-flow), [speeches](#ticketed-speeches-flow), [speech text](#speech-text-on-demand), [n-grams](#n-grams-flow)
+- **Downloads**: [KWIC results](#kwic-async-archive-export), [speech archives](#ticket-based-bulk-archive-generation-speeches--word-trend-speeches), [n-gram exports](#n-gram-results-and-speech-exports), [retrieval page](#download-retrieval-page--four-states)
+- **Runtime**: [startup](#application-startup-and-component-wiring), [ticket states](#ticket-status-lifecycle), [dispatch](#production-vs-development-execution-mode), [worker isolation](#celery-worker-isolation), [storage](#resultstore-artifact-layout)
 
 ---
 
 ## KWIC Async Archive Export
 
-**Status**: Implemented. See [docs/proposals/done/KWIC_ASYNC_ARCHIVE_EXPORT.md](proposals/done/KWIC_ASYNC_ARCHIVE_EXPORT.md) for the full proposal.
+`KWICArchiveService` exports the completed KWIC table, not full speech text. It runs in a FastAPI background task even when Celery is enabled. See [the archive service](../api_swedeb/api/services/kwic_archive_service.py) and [the KWIC router](../api_swedeb/api/v1/endpoints/kwic_router.py).
 
 ### Sequence: Async archive preparation and retrieval
 
@@ -17,68 +19,43 @@ sequenceDiagram
     title KWIC Async Archive Export
 
     actor User
-    actor OtherUser as Other User (optional)
-    participant Frontend as Frontend<br/>(kwicDataStore)
-    participant API as API<br/>(tool_router)
-    participant BG as BackgroundTask<br/>(KWICArchiveService)
-    participant ResultStore as ResultStore<br/>(Feather / disk)
-    participant DownloadsAPI as API<br/>(downloads_router)
-    participant RetrievalPage as DownloadRetrievalPage<br/>(Vue)
+    participant Frontend as kwicDataStore
+    participant API as KWIC router
+    participant Archive as KWICArchiveService
+    participant Store as ResultStore
+    participant Downloads as Downloads router
 
-    User->>Frontend: click Export (CSV / JSONL / Excel)
-    Frontend->>API: POST /v1/tools/kwic/archive/{ticket_id}?format=xlsx
+    User->>Frontend: Export the KWIC table
+    Frontend->>API: POST /v1/tools/kwic/archive/{ticket_id}?archive_format=xlsx
+    API->>Archive: prepare(source_ticket_id, archive_format)
+    Archive->>Store: Require ready source and create archive ticket
+    API-->>Frontend: 202 ArchivePrepareResponse
 
-    API->>ResultStore: validate source ticket is READY
-    ResultStore-->>API: KWICTicketMeta
-
-    API->>ResultStore: create_ticket(archive_format=xlsx)
-    ResultStore-->>API: archive_ticket_id
-
-    API-->>Frontend: 202 ArchivePrepareResponse<br/>{archive_ticket_id, retrieval_url, expires_at}
-
-    par Background serialization
-        activate BG
-        BG->>ResultStore: get_full_artifact(source_ticket_id)
-        ResultStore-->>BG: KWIC DataFrame
-        Note over BG: serialize to xlsx via openpyxl<br/>write to archive artifact path
-        BG->>ResultStore: store_archive_ready(archive_ticket_id)
-        deactivate BG
-    and Frontend polls for status
-        Frontend->>Frontend: store archiveRetrievalUrl<br/>show copy-link button
-        opt User copies retrieval link
-            Frontend->>DownloadsAPI: POST /v1/downloads/{archive_ticket_id}/copy-link
-            DownloadsAPI->>ResultStore: retain archive and source tickets<br/>using copied_retrieval_url_ttl_seconds
-        end
-
-        loop Poll until ready or error
-            Frontend->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}
-            DownloadsAPI->>ResultStore: require_ticket(archive_ticket_id)
-            ResultStore-->>DownloadsAPI: TicketMeta {status}
-            DownloadsAPI-->>Frontend: 200 {status: pending | ready | error}
+    par FastAPI background task
+        API->>Archive: execute_archive_task(archive_ticket_id)
+        Archive->>Store: Load source artifact
+        Store-->>Archive: KWIC rows
+        Archive->>Archive: Write the selected format to disk
+        Archive->>Store: store_archive_ready()
+    and Inline polling
+        loop Until ready or error
+            Frontend->>Downloads: GET /v1/downloads/{archive_ticket_id}
+            Downloads-->>Frontend: Archive status
         end
     end
 
-    Frontend-->>User: show Download button (status=ready)
-    User->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}/download
-    DownloadsAPI->>ResultStore: get artifact path
-    ResultStore-->>DownloadsAPI: artifact file
-    DownloadsAPI-->>User: 200 xlsx file stream
-
-    Note over User,OtherUser: User copies retrieval_url and shares it
-    OtherUser->>RetrievalPage: open retrieval_url in browser
-    RetrievalPage->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}
-    DownloadsAPI-->>RetrievalPage: 200 {status: ready, expires_at}
-    OtherUser->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}/download
-    DownloadsAPI-->>OtherUser: 200 xlsx file stream
+    opt Archive ready
+        Frontend->>Downloads: GET /v1/downloads/{archive_ticket_id}/download
+        Downloads-->>Frontend: File response
+        Frontend-->>User: Save file
+    end
 ```
 
 ---
 
 ## Ticket-Based Bulk Archive Generation (Speeches / Word-Trend Speeches)
 
-**Status**: Implemented. See [docs/proposals/done/TICKET_BASED_BULK_ARCHIVE_GENERATION.md](proposals/done/TICKET_BASED_BULK_ARCHIVE_GENERATION.md) for the full proposal.
-
-This flow applies to both:
+[`ArchiveTicketService`](../api_swedeb/api/services/archive_ticket_service.py) reads full speech text for the speech IDs attached to a completed query. The same flow also serves full-text exports from KWIC via the speeches route. The two preparation routes are:
 - `POST /v1/tools/speeches/archive/{ticket_id}`
 - `POST /v1/tools/word_trend_speeches/archive/{ticket_id}`
 
@@ -89,74 +66,48 @@ sequenceDiagram
     title Ticket-Based Bulk Archive Generation (Speeches / Word-Trend Speeches)
 
     actor User
-    actor OtherUser as Other User (optional)
-    participant Frontend as Frontend<br/>(store)
-    participant API as API<br/>(tool_router)
-    participant ArchiveSvc as ArchiveTicketService
-    participant BG as BackgroundTask / Celery<br/>(execute_archive_task)
-    participant SearchSvc as SearchService
-    participant ResultStore as ResultStore<br/>(Feather / disk)
-    participant DownloadsAPI as API<br/>(downloads_router)
-    participant RetrievalPage as DownloadRetrievalPage<br/>(Vue)
+    participant Frontend as Tool store
+    participant API as API
+    participant Job as ArchiveTicketService job
+    participant Search as SearchService
+    participant Store as ResultStore
 
-    User->>Frontend: click Export (jsonl.gz / zip)
-    Frontend->>API: POST /v1/tools/speeches/archive/{ticket_id}?format=jsonl_gz
+    User->>Frontend: Export full speech text
+    Frontend->>API: POST /v1/tools/speeches/archive/{ticket_id}?archive_format=zip
+    API->>Store: Validate source and create archive ticket
+    API->>Job: Dispatch via Celery or BackgroundTasks
+    API-->>Frontend: 202 ArchivePrepareResponse
 
-    API->>ArchiveSvc: prepare(source_ticket_id, archive_format, result_store)
-    ArchiveSvc->>ResultStore: validate source ticket is READY
-    ResultStore-->>ArchiveSvc: TicketMeta (speech_ids, source query)
-    ArchiveSvc->>ResultStore: create_ticket(source_ticket_id, archive_format)
-    ResultStore-->>ArchiveSvc: archive_ticket_id
-    ArchiveSvc-->>API: ArchivePrepareResponse {archive_ticket_id, expires_at}
-
-    API->>API: compute retrieval_url from Request.base_url
-    API-->>Frontend: 202 ArchivePrepareResponse<br/>{archive_ticket_id, retrieval_url, expires_at}
-
-    par Background archive generation
-        activate BG
-        BG->>ResultStore: load speech_ids from source TicketMeta
-        ResultStore-->>BG: speech_ids[]
-        BG->>SearchSvc: get_speeches_text_batch(speech_ids)
-        SearchSvc-->>BG: speech text stream
-        Note over BG: serialize to jsonl.gz or zip<br/>write atomically to archive artifact path
-        BG->>ResultStore: store_archive_ready(archive_ticket_id)
-        deactivate BG
-    and Frontend polls for status
-        Frontend->>Frontend: store retrieval_url<br/>show copy-link button
-        opt User copies retrieval link
-            Frontend->>DownloadsAPI: POST /v1/downloads/{archive_ticket_id}/copy-link
-            DownloadsAPI->>ResultStore: retain archive and source tickets<br/>using copied_retrieval_url_ttl_seconds
-        end
-
-        loop Poll until ready or error
-            Frontend->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}
-            DownloadsAPI->>ResultStore: require_ticket(archive_ticket_id)
-            ResultStore-->>DownloadsAPI: TicketMeta {status}
-            DownloadsAPI-->>Frontend: 200 {status: pending | ready | error}
+    par Write archive
+        Job->>Store: Read source ticket
+        Store-->>Job: Speech IDs and query metadata
+        Job->>Search: Fetch speech text in batches
+        Search-->>Job: Full speech text
+        Job->>Job: Write ZIP, CSV.GZ, or JSONL.GZ
+        Job->>Store: store_archive_ready()
+    and Poll status
+        loop Until ready or error
+            Frontend->>API: GET archive status
+            API-->>Frontend: Archive status
         end
     end
 
-    Frontend-->>User: show Download button (status=ready)
-    User->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}/download
-    DownloadsAPI->>ResultStore: get artifact path
-    ResultStore-->>DownloadsAPI: artifact file
-    DownloadsAPI-->>User: 200 jsonl.gz or zip file stream
-
-    Note over User,OtherUser: User copies retrieval_url and shares it
-    OtherUser->>RetrievalPage: open retrieval_url in browser
-    RetrievalPage->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}
-    DownloadsAPI-->>RetrievalPage: 200 {status: ready, expires_at}
-    OtherUser->>DownloadsAPI: GET /v1/downloads/{archive_ticket_id}/download
-    DownloadsAPI-->>OtherUser: 200 jsonl.gz or zip file stream
+    opt Archive ready
+        Frontend->>API: GET archive file
+        API-->>Frontend: File response
+        Frontend-->>User: Save file
+    end
 ```
+
+The speeches and word-trend stores use their tool-specific archive status and download routes inline. The KWIC store and the standalone retrieval page use `/v1/downloads`.
 
 ---
 
 ## Download Retrieval Page — Four States
 
-**Status**: Implemented. See [docs/proposals/done/TICKET_DOWNLOAD_URL_RETRIEVAL_PAGE.md](proposals/done/TICKET_DOWNLOAD_URL_RETRIEVAL_PAGE.md) for the full proposal.
+The Vue route `/download/:archiveTicketId` (`DownloadRetrievalPage.vue`) polls [the downloads router](../api_swedeb/api/v1/endpoints/downloads_router.py). The frontend builds this shareable page URL from the archive ticket ID. It differs from the API `retrieval_url`, which points to the status endpoint.
 
-The Vue frontend route `/download/:archiveTicketId` (`DownloadRetrievalPage.vue`) renders one of four states based on the ticket status returned by `GET /v1/downloads/{archive_ticket_id}`. The inline polling flow (user stays on the tool page) is the primary path; the retrieval page is the fallback for tab-close, network loss, or sharing.
+Copying a link from a tool calls `POST /v1/downloads/{archive_ticket_id}/copy-link`. This extends archive retention and attempts to retain the source ticket using `cache.copied_retrieval_url_ttl_seconds`. A missing source is allowed once the archive is ready.
 
 ### State: ticket lifecycle and retrieval-page rendering
 
@@ -164,51 +115,32 @@ The Vue frontend route `/download/:archiveTicketId` (`DownloadRetrievalPage.vue`
 stateDiagram-v2
     direction LR
 
-    [*] --> Pending : POST archive<br/>202 Accepted
-
-    Pending --> Ready : Background job completed
-    Pending --> Failed : Background job failed
-    Pending --> Expired : TTL elapsed
-
-    Ready --> Expired : TTL elapsed
-    Failed --> Expired : TTL elapsed
-
-    state "Pending" as Pending
-    state "Ready" as Ready
-    state "Failed" as Failed
-    state "Expired / Not found" as Expired
+    [*] --> Pending : Open retrieval page
+    Pending --> Ready : Status is ready
+    Pending --> Failed : Status is error or request fails
+    Pending --> Expired : Status request returns 404
+    Ready --> Expired : Download returns 404 or 410
+    Ready --> Failed : Other download failure
 
     note right of Pending
-        Preparing archive
-        Spinner shown
-        Auto-refresh every 5 seconds
-        Copy-link available immediately
+        Poll immediately, then every 5 seconds
+        while the archive is pending.
     end note
 
     note right of Ready
-        Download available
-        Shows format and expiry time
-        GET /v1/downloads/{id}/download
-        returns 200 file stream
-    end note
-
-    note right of Failed
-        Safe user-facing error
-        No stack traces
-        User can return to search
+        Stop polling. Show format, expiry,
+        and the download button.
     end note
 
     note right of Expired
-        Link has expired
-        API returns 404
-        Page renders expiry message
-        User can re-run the query
+        Link or file is unavailable.
+        User can re-run the query.
     end note
 
-    classDef pending fill:#fff7d6,stroke:#d6a300,color:#2b2b2b;
-    classDef ready fill:#dff7e8,stroke:#2e9f5b,color:#1d3a29;
-    classDef failed fill:#ffe0e0,stroke:#d64545,color:#4a1f1f;
-    classDef expired fill:#eeeeee,stroke:#888888,color:#333333;
+    classDef pending fill:#f9f2df,stroke:#9b8653,color:#28241b;
+    classDef ready fill:#e7f2e9,stroke:#678a72,color:#203327;
+    classDef failed fill:#f5e8e8,stroke:#a27777,color:#392828;
+    classDef expired fill:#efefef,stroke:#888888,color:#333333;
 
     class Pending pending;
     class Ready ready;
@@ -220,14 +152,7 @@ stateDiagram-v2
 
 ## Progressive KWIC Loading
 
-**Status**: Implemented (all three phases). See [docs/proposals/done/PROGRESSIVE-KWIC-LOADING.md](proposals/done/PROGRESSIVE-KWIC-LOADING.md) for the full proposal.
-
-Three layered capabilities shipped together:
-- **Phase 1** — Pre-search estimate via `GET /v1/tools/kwic/estimate` (DTM column sum, < 20 ms)
-- **Phase 2** — Threshold-based display mode with explicit banner (retired by Phase 3)
-- **Phase 3** — Progressive shard delivery: `PARTIAL` status, per-shard artifact storage, progress bar in the frontend
-
-The diagrams below cover Phase 1 (estimate) and Phase 3 (progressive delivery). Phase 2 was a transitional state and is not diagrammed separately.
+The [KWIC router](../api_swedeb/api/v1/endpoints/kwic_router.py) serves a DTM-backed estimate separately from the CQP search. With `kwic.use_multiprocessing` enabled, eligible searches can return pages before all shards finish. The second diagram shows that path, not the single-process fallback.
 
 ### Sequence: Pre-search estimate
 
@@ -237,25 +162,22 @@ sequenceDiagram
 
     actor User
     participant Frontend as Frontend<br/>(kwicDataStore)
-    participant API as API<br/>(tool_router)
-    participant WTS as WordTrendsService<br/>(estimate_hits)
+    participant API as KWIC router
+    participant WTS as WordTrendsService
 
-    User->>Frontend: type word / change filter (debounce 300 ms)
-    Frontend->>API: GET /v1/tools/kwic/estimate?word=X&from_year=…
+    User->>Frontend: Type a word or change a filter
+    Frontend->>API: GET /v1/tools/kwic/estimate
     API->>WTS: estimate_hits(word, filter_opts)
-    Note over WTS: DTM column sum with filter applied\n< 20 ms, no CQP query
-    WTS-->>API: count (int | None)
-    API-->>Frontend: 200 {estimated_hits: N, in_vocabulary: true|false}
+    WTS-->>API: Filtered DTM column sum, or no match
+    API-->>Frontend: estimated_hits, in_vocabulary
 
-    alt in_vocabulary: false
-        Frontend-->>User: no indicator shown
-    else estimated_hits < threshold
-        Frontend-->>User: "~N träffar förväntade" (neutral)
-    else estimated_hits ≥ threshold
-        Frontend-->>User: "~N träffar — stor träffmängd,\nnedladdning rekommenderas" (amber)
+    alt In vocabulary
+        Frontend-->>User: Show estimate and warn for large counts
+    else Not in vocabulary
+        Frontend-->>User: Hide estimate
     end
 
-    Note over Frontend: estimate does not block the search
+    Note over Frontend,WTS: The estimate does not run CQP or block the search
 ```
 
 ### Sequence: Progressive KWIC shard delivery (production mode)
@@ -266,137 +188,82 @@ sequenceDiagram
 
     actor User
     participant Frontend as Frontend<br/>(kwicDataStore)
-    participant API as API<br/>(tool_router / KWICTicketService)
-    participant Celery as KWIC Worker<br/>(multiprocessing queue)
+    participant API as KWIC router
+    participant Celery as KWIC worker
     participant Pool as run_shards<br/>(forkserver children)
     participant ResultStore as ResultStore<br/>(disk + TicketStateStore)
 
     User->>Frontend: click Sök (search)
     Frontend->>API: POST /v1/tools/kwic/query {word, filters}
-    API->>ResultStore: create_ticket() → ticket_id (PENDING)
-    API->>Celery: send_task(execute_kwic_ticket, ticket_id)
-    API-->>Frontend: 202 {ticket_id, estimated_hits}
+    API->>ResultStore: Create pending ticket
+    API->>Celery: Queue execute_kwic_ticket
+    API-->>Frontend: 202 KWICTicketAccepted
 
-    activate Celery
-    Celery->>Pool: run_shards(kwic_worker, year-range shards)
-    Celery->>ResultStore: set_shards_total(ticket_id, N)
+    Celery->>ResultStore: set_shards_total() marks ticket partial
+    Celery->>Pool: Run year-range shards
 
-    loop As each shard completes (completion order)
-        Pool-->>Celery: (shard_index, shard_df)
-        Celery->>ResultStore: store_shard(ticket_id, shard_index, df)\nwrites {ticket_id}/shard_NNNN.feather atomically
-        ResultStore->>ResultStore: ticket status → PARTIAL\nincrement shards_complete via TicketStateStore (Redis)
+    par Worker publishes shards
+        loop As each shard completes
+            Pool-->>Celery: Shard index and rows
+            Celery->>ResultStore: Write shard file and advance shards_complete
+        end
+        Celery->>ResultStore: Merge shards into final artifact and mark ready
+    and Frontend waits for the final result
+        loop Poll until ready
+            Frontend->>API: GET /v1/tools/kwic/status/{ticket_id}
+            API-->>Frontend: Ticket status and shard progress
+            opt First partial status or more shards available
+                Frontend->>API: GET /v1/tools/kwic/results/{ticket_id}
+                API->>ResultStore: Read and concatenate available shard files
+                API-->>Frontend: Page of partial rows
+                Frontend-->>User: Render rows and shard progress
+            end
+        end
     end
 
-    loop Frontend polls (every 2 s)
-        Frontend->>API: GET /v1/tools/kwic/status/{ticket_id}
-        API->>ResultStore: sync_external_partial(ticket_id)\nreads shards_complete / shards_total from Redis
-        ResultStore-->>API: {status: partial, shards_complete: K, shards_total: N}
-        API-->>Frontend: 200 {status: partial, shards_complete: K, shards_total: N}
-        Frontend->>API: GET /v1/tools/kwic/page/{ticket_id}?page=1
-        API->>ResultStore: load_artifact → concat shard_0000..shard_K-1.feather
-        ResultStore-->>API: partial DataFrame
-        API-->>Frontend: page rows
-        Frontend-->>User: render rows + shard progress bar (K/N)
-        Note over Frontend: sort controls disabled during PARTIAL
-    end
-
-    Celery->>ResultStore: store_shards_ready(ticket_id)\nmerge → {ticket_id}/merged.feather\ndelete shard files\nstatus → READY
-    deactivate Celery
-
-    Frontend->>API: GET /v1/tools/kwic/status/{ticket_id}
-    API-->>Frontend: 200 {status: ready, shards_complete: N, shards_total: N}
-    Frontend-->>User: full result rendered\nsort controls re-enabled
+    Frontend->>API: GET /v1/tools/kwic/results/{ticket_id}
+    API-->>Frontend: Page from final artifact
 ```
 
 ---
 
 ## Application Startup and Component Wiring
 
-**Status**: Active runtime.
+[`create_app()`](../api_swedeb/app.py) registers the routers and optional SPA mount. Its lifespan hook starts the app-scoped services and the result store. The diagram groups services by responsibility rather than showing every `Depends()` binding.
 
 ### Component: service graph built by AppContainer
 
 ```mermaid
-flowchart TD
-    main[main.py] --> create_app
+flowchart LR
+    app["create_app()"] --> routes["CORS and routers"]
+    app --> static["SPA mount<br/>when static_dir is set"]
+    app --> start["FastAPI lifespan"]
 
-    subgraph create_app["create_app()"]
-        direction TB
-        cfg[Configure ConfigStore] --> lifespan
-        cors[Add CORS middleware]
-        routers[Register routers\ntool / deprecated / metadata / downloads]
+    start -->|If enabled| celery["Configure Celery"]
+    start --> container["AppContainer<br/>app.state.container"]
+    start --> store["ResultStore<br/>app.state.result_store"]
 
-        subgraph lifespan["lifespan hook (startup)"]
-            celery_cfg[Configure Celery\nif celery_enabled]
-            container["AppContainer.build()\n→ app.state.container"]
-            rs["ResultStore.from_config()\n→ app.state.result_store"]
-            celery_cfg --> container --> rs
-        end
-    end
+    routes -->|Depends| container
+    routes -->|Depends| store
+    container --> corpus["Metadata, Word Trends,<br/>Search and KWIC services"]
+    container --> jobs["Ticket and export services"]
+    container --> ngrams["NGramsService"]
+    corpus --> loader["CorpusLoader"]
+    loader --> data["Speech index and repository<br/>DTM and metadata codecs"]
 
-    subgraph AppContainer["AppContainer (app-scoped)"]
-        direction TB
-        CL[CorpusLoader]
-        MS[MetadataService]
-        WTS[WordTrendsService]
-        NGS[NGramsService]
-        SS[SearchService]
-        STS[SpeechesTicketService]
-        KS[KWICService]
-        KTS[KWICTicketService]
-        KAS[KWICArchiveService]
-        WTSTS[WordTrendSpeechesTicketService]
-        DS[DownloadService]
-        ATS[ArchiveTicketService]
-        NGTS[NGramsTicketService]
-        NGAS[NGramsArchiveService]
-
-        CL --> MS
-        CL --> WTS
-        CL --> NGS
-        CL --> NGTS
-        CL --> NGAS
-        CL --> SS
-        CL --> STS
-        CL --> KS
-        CL --> KTS
-        CL --> KAS
-        CL --> WTSTS
-        CL --> DS
-        CL --> ATS
-    end
-
-    subgraph CorpusLoader["CorpusLoader (lazy)"]
-        direction TB
-        idx[prebuilt speech_index.feather]
-        dtm[VectorizedCorpus DTM]
-        repo[SpeechRepository\n→ SpeechStore]
-        codecs[PersonCodecs / MetadataCodecs]
-    end
-
-    subgraph ResultStore["ResultStore"]
-        direction TB
-        disk[Disk artifacts\ncache.root_dir ticket_id ]
-        tss[TicketStateStore\nRedis optional]
-        disk --- tss
-    end
-
-    container --> AppContainer
-    rs --> ResultStore
-
-    classDef svc fill:#e8f0fb,stroke:#5c8ac8,color:#1a2a4a;
-    classDef store fill:#f0fbe8,stroke:#5ca85c,color:#1a3a1a;
-    classDef lazy fill:#fff7d6,stroke:#d6a300,color:#2b2b2b;
-    class MS,WTS,NGS,NGTS,NGAS,SS,STS,KS,KTS,KAS,WTSTS,DS,ATS svc;
-    class ResultStore,disk,tss store;
-    class idx,dtm,repo,codecs lazy;
+    classDef service fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef storage fill:#e7f2e9,stroke:#678a72,color:#203327;
+    class container,corpus,jobs,ngrams,loader service;
+    class store,data storage;
 ```
+
+[`AppContainer.build()`](../api_swedeb/api/container.py) passes `CorpusLoader` to the four corpus-backed services shown above. The loader reads data lazily unless `startup.preload` is enabled. The API lifespan also starts periodic result cleanup when configured and stops it on shutdown.
 
 ---
 
 ## Ticket Status Lifecycle
 
-**Status**: Active runtime. Applies to all ticket types: KWIC, n-grams, speeches, word-trend speeches, and archive tickets.
+Query and archive tickets share four stored statuses. **Unavailable** is an outcome of removing a ticket, not a stored status. See [`ResultStore`](../api_swedeb/api/services/result_store.py).
 
 ### State: ticket status transitions
 
@@ -404,109 +271,141 @@ flowchart TD
 stateDiagram-v2
     direction LR
 
-    [*] --> Pending : Submit query\n202 Accepted
-
-    Pending --> Partial : First shard or aggregate written\n(KWIC and n-grams multiprocess only)
-    Partial --> Ready : All shards merged
-    Pending --> Ready : Job completes\n(single-process or speeches)
+    [*] --> Pending : Create ticket
+    Pending --> Partial : Shard progress available
+    Partial --> Ready : Publish final artifact
+    Pending --> Ready : Publish final artifact
     Pending --> Error : Job fails
     Partial --> Error : Job fails
 
-    Ready --> Expired : TTL elapsed
-    Error --> Expired : TTL elapsed
+    Pending --> Unavailable : TTL elapsed
+    Partial --> Unavailable : TTL elapsed
+    Ready --> Unavailable : TTL elapsed or evicted
+    Error --> Unavailable : TTL elapsed
 
     note right of Pending
-        Artifact not yet available
-        Poll GET /status/{id}
-        Retry-After header set
+        Normal expiry starts at creation.
+        Pending status responses include Retry-After.
     end note
 
     note right of Partial
-        KWIC and n-grams in production mode
-        KWIC: shard files written incrementally
-        N-grams: running aggregate updated per shard
-        Pages servable while processing continues
-        shards_complete / shards_total exposed
-        N-grams also expose aggregate_version
+        Sharded KWIC and n-gram queries only.
+        Pages can use the published shard files
+        or the latest running aggregate.
     end note
 
     note right of Ready
-        Artifact stored as merged.feather
-        Pages and downloads available
-        TTL countdown begins
+        Final query artifact or archive is available.
+        Publishing a result refreshes its expiry.
     end note
 
-    note right of Error
-        Safe error message stored
-        No stack trace exposed
-        User may re-run query
+    note right of Unavailable
+        ResultStore removes metadata and files.
+        Status requests return 404.
     end note
 
-    note right of Expired
-        Ticket removed from ResultStore
-        GET returns 404
-        Artifact deleted from disk
-    end note
-
-    classDef pending fill:#fff7d6,stroke:#d6a300,color:#2b2b2b;
-    classDef partial fill:#e8f0fb,stroke:#5c8ac8,color:#1a2a4a;
-    classDef ready fill:#dff7e8,stroke:#2e9f5b,color:#1d3a29;
-    classDef failed fill:#ffe0e0,stroke:#d64545,color:#4a1f1f;
-    classDef expired fill:#eeeeee,stroke:#888888,color:#333333;
+    classDef pending fill:#f9f2df,stroke:#9b8653,color:#28241b;
+    classDef partial fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef ready fill:#e7f2e9,stroke:#678a72,color:#203327;
+    classDef failed fill:#f5e8e8,stroke:#a27777,color:#392828;
+    classDef expired fill:#efefef,stroke:#888888,color:#333333;
 
     class Pending pending;
     class Partial partial;
     class Ready ready;
     class Error failed;
-    class Expired expired;
+    class Unavailable expired;
 ```
+
+Page and archive-file requests can refresh the sliding TTL up to `cache.max_absolute_lifetime_seconds`. Repeated status reads do not extend it. Explicit copied-link retention can extend past that cap and protects retained ready tickets from capacity eviction.
 
 ---
 
 ## Production vs Development Execution Mode
 
-**Status**: Active runtime. Controlled by `development.celery_enabled` in `config.yml`.
+`development.celery_enabled` selects where query jobs and speech archive jobs run. KWIC and n-gram **table** exports always run through `BackgroundTasks`.
 
 ### Flowchart: ticket execution path selection
 
 ```mermaid
-flowchart TD
-    submit[POST /query\nsubmit request] --> create[Create ticket\nResultStore → PENDING]
-    create --> check{celery_enabled?}
+flowchart LR
+    submit["Create pending ticket"] --> localOnly{"KWIC or n-gram<br/>table export?"}
+    localOnly -->|Yes| local["FastAPI BackgroundTasks"]
+    localOnly -->|No| enabled{"Celery enabled?"}
+    enabled -->|No| local
+    enabled -->|Yes| worker["Celery queue"]
+    worker -->|Submission error on query route| reject["Delete ticket and return 503"]
+    worker -->|Queued| accepted["202 with ticket ID"]
+    local -->|Scheduled| accepted
 
-    check -- true --> celery[send_task to Celery\nqueue: multiprocessing, ngrams or celery]
-    check -- false --> bg[BackgroundTasks.add_task\nin-process, no Redis]
+    classDef service fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef inline fill:#f9f2df,stroke:#9b8653,color:#28241b;
+    classDef failed fill:#f5e8e8,stroke:#a27777,color:#392828;
+    class worker service;
+    class local inline;
+    class reject failed;
+```
 
-    celery --> worker[Celery worker process\nKWIC and N-gram: pool=solo + run_shards]
-    bg --> inline[Runs in FastAPI process\nsingle-threaded, debugger-friendly]
+With Celery off, the n-gram query runs without shards. KWIC multiprocessing has its own `kwic.use_multiprocessing` setting, disabled by `debug.config.yml`. An explicit Redis ticket-state backend can still be configured with Celery off.
 
-    worker --> shards{multiprocessing\nquery?\n(KWIC / N-grams)}
-    shards -- yes --> partial[Write shard or running aggregate → PARTIAL\nfinalize when done → READY]
-    partial -- child dies, stall or ceiling --> failed[Stop shard children\nticket → ERROR]
-    shards -- no --> ready1[Write artifact → READY]
+---
 
-    inline --> ready2[Write artifact → READY]
+## Celery Worker Isolation
 
-    partial --> done[Ticket READY\nArtifact in ResultStore]
-    ready1 --> done
-    ready2 --> done
+The [standalone Quadlets](../docker/quadlets/) bind KWIC, n-grams, and speech jobs to separate queues. The API and workers share ticket metadata through Redis and read and write artifacts on the shared cache volume. Redis also serves as the broker and Celery result backend in the checked-in [configuration](../config/config.yml).
 
-    classDef prod fill:#e8f0fb,stroke:#5c8ac8,color:#1a2a4a;
-    classDef dev fill:#fff7d6,stroke:#d6a300,color:#2b2b2b;
-    classDef common fill:#f5f5f5,stroke:#888888,color:#333333;
-    classDef failure fill:#f8ecec,stroke:#b87070,color:#4a1a1a;
+### Component: broker, workers, and shared storage
 
-    class celery,worker,shards,partial,ready1 prod;
-    class failed failure;
-    class bg,inline,ready2 dev;
-    class submit,create,check,done common;
+```mermaid
+flowchart LR
+    api["FastAPI"] -->|Dispatch| redis["Redis"]
+    redis -->|multiprocessing| kwic["KWIC worker<br/>solo pool"]
+    redis -->|ngrams| ngrams["N-gram worker<br/>solo pool"]
+    redis -->|celery| speeches["Speech queries and<br/>speech archive worker"]
+
+    kwic --> kwicPool["KWIC shard pool"]
+    ngrams --> ngramsPool["N-gram shard pool"]
+
+    api --- cache["Shared artifact volume"]
+    kwic --- cache
+    ngrams --- cache
+    speeches --- cache
+
+    classDef service fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef storage fill:#e7f2e9,stroke:#678a72,color:#203327;
+    class api,kwic,ngrams,speeches,kwicPool,ngramsPool service;
+    class redis,cache storage;
+```
+
+### Flowchart: shard failure and cleanup
+
+[`run_shards()`](../api_swedeb/core/process_pool.py) starts children from a forkserver rather than forking the Celery worker. It limits each wait by the stall timeout and the remaining run time. The ticket service can shorten the run ceiling to leave time to record the outcome before the ticket's lifetime limit.
+
+```mermaid
+flowchart LR
+    start["Start forkserver pool"] --> wait["Wait for shard results"]
+    wait -->|Shard finishes| publish["Yield result to ticket service"]
+    publish -->|More shards| wait
+    publish -->|All shards finished| ready["Shut down pool<br/>and finalize result"]
+
+    wait -->|Child fails, stalls, or hits ceiling| stop["Cancel pending shards<br/>and terminate children"]
+    stop --> alive{"Children still alive<br/>after join?"}
+    alive -->|Yes| kill["Kill survivors and join"]
+    alive -->|No| fail["Raise to ticket service"]
+    kill --> fail
+    fail --> error["Record error if ticket still exists"]
+
+    classDef service fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef failed fill:#f5e8e8,stroke:#a27777,color:#392828;
+    class start,wait,publish,ready service;
+    class stop,alive,kill,fail,error failed;
 ```
 
 ---
 
 ## Synchronous Word Trends Flow
 
-**Status**: Active runtime. The word-trends chart request is synchronous because DTM aggregation is fast (cached corpus, no CQP).
+The chart request aggregates the DTM synchronously without running CQP. The frontend submits the speeches request in parallel and renders each result when its own request finishes.
 
 ### Sequence: word trends chart
 
@@ -515,8 +414,8 @@ sequenceDiagram
     title Synchronous Word Trends
 
     actor User
-    participant Frontend as Frontend<br/>(wordTrendsStore)
-    participant API as API<br/>(tool_router)
+    participant Frontend as wordTrendsDataStore
+    participant API as Word Trends router
     participant WTS as WordTrendsService
     participant DTM as VectorizedCorpus<br/>(DTM, in-memory)
 
@@ -531,11 +430,11 @@ sequenceDiagram
 
     WTS-->>API: DataFrame (year × term counts)
     API->>API: word_trends_to_api_model(df)
-    API-->>Frontend: 200 WordTrendsResult {words: [{word, data: [{year, count}]}]}
+    API-->>Frontend: 200 WordTrendsResult
 
     Frontend-->>User: render frequency chart
 
-    Note over Frontend,API: In parallel, frontend also POSTs\n/word_trend_speeches/query\nfor the speeches tab (ticketed)
+    Note over Frontend,API: In parallel, the frontend submits<br/>the word-trend speeches ticket
 ```
 
 ---
@@ -551,15 +450,15 @@ sequenceDiagram
     title Ticketed Speeches Flow
 
     actor User
-    participant Frontend as Frontend<br/>(speechesStore)
-    participant API as API<br/>(tool_router)
+    participant Frontend as speechesDataStore
+    participant API as Speeches router
     participant STS as SpeechesTicketService
     participant Worker as Celery / BackgroundTasks
     participant SS as SearchService
     participant ResultStore as ResultStore<br/>(disk)
 
     User->>Frontend: set filters, click Sök
-    Frontend->>API: POST /v1/tools/speeches/query {filters}
+    Frontend->>API: POST /v1/tools/speeches/query with query-string filters
 
     API->>STS: submit_query(selections, result_store)
     STS->>ResultStore: create_ticket() → ticket_id (PENDING)
@@ -574,20 +473,22 @@ sequenceDiagram
     Worker->>ResultStore: store_ready(ticket_id, df) → READY
     deactivate Worker
 
-    loop Poll until ready
+    loop Poll until ready or error
         Frontend->>API: GET /v1/tools/speeches/status/{ticket_id}
-        API-->>Frontend: {status: pending | ready}
+        API-->>Frontend: Ticket status
     end
 
-    Frontend->>API: GET /v1/tools/speeches/page/{ticket_id}?page=1&page_size=25
-    API->>ResultStore: load_artifact + slice page
-    ResultStore-->>API: page DataFrame
-    API-->>Frontend: 200 SpeechesPageResult {rows, total_hits, page}
-    Frontend-->>User: render speech table
+    opt Query ready
+        Frontend->>API: GET /v1/tools/speeches/page/{ticket_id}
+        API->>STS: Load and page results
+        STS->>ResultStore: Read artifact and sorted positions
+        API-->>Frontend: 200 SpeechesPageResult
+        Frontend-->>User: Render speech table
+    end
 
     opt Download speeches ZIP
         User->>Frontend: click Ladda ner
-        Frontend->>API: POST /v1/tools/speeches/archive/{ticket_id}?format=zip
+        Frontend->>API: POST /v1/tools/speeches/archive/{ticket_id}?archive_format=zip
         API-->>Frontend: 202 {archive_ticket_id, retrieval_url, expires_at}
         Note over Frontend,API: archive preparation follows bulk archive flow
     end
@@ -597,7 +498,7 @@ sequenceDiagram
 
 ## Ticketed Word-Trend Speeches Flow
 
-**Status**: Active runtime. Runs in parallel with the synchronous word-trends chart request so the speeches tab resolves asynchronously while the chart appears immediately.
+This ticket supplies matching speeches for the Word Trends tab. It runs independently of the chart request.
 
 ### Sequence: word-trend speeches query and paging
 
@@ -606,16 +507,15 @@ sequenceDiagram
     title Ticketed Word-Trend Speeches Flow
 
     actor User
-    participant Frontend as Frontend<br/>(wordTrendsStore)
-    participant API as API<br/>(tool_router)
+    participant Frontend as wordTrendsDataStore
+    participant API as Word Trends router
     participant WTSTS as WordTrendSpeechesTicketService
     participant Worker as Celery / BackgroundTasks
     participant WTS as WordTrendsService
-    participant SS as SearchService
     participant ResultStore as ResultStore<br/>(disk)
 
     User->>Frontend: enter terms + filters, click Sök
-    Frontend->>API: POST /v1/tools/word_trend_speeches/query {terms, filters}
+    Frontend->>API: POST /v1/tools/word_trend_speeches/query {search, filters}
 
     API->>WTSTS: submit_query(request, result_store)
     WTSTS->>ResultStore: create_ticket() → ticket_id (PENDING)
@@ -624,35 +524,55 @@ sequenceDiagram
     API->>Worker: dispatch execute_word_trend_speeches_ticket
     API-->>Frontend: 202 {ticket_id}
 
-    Note over Frontend,API: Separately, chart request fires in parallel:\nGET /v1/tools/word_trends/{search} → 200 immediately
-
     activate Worker
-    Worker->>WTS: resolve matching speech IDs for terms + filters
-    WTS-->>Worker: speech_ids[]
-    Worker->>SS: get_speeches(speech_ids)
-    SS-->>Worker: enriched speech DataFrame
-    Worker->>ResultStore: store_ready(ticket_id, df) → READY
+    Worker->>WTS: get_speeches_for_word_trends(search, filters)
+    WTS-->>Worker: Matching speech rows with metadata
+    Worker->>ResultStore: store_ready() with rows and speech IDs
     deactivate Worker
 
-    loop Poll until ready
+    loop Poll until ready or error
         Frontend->>API: GET /v1/tools/word_trend_speeches/status/{ticket_id}
-        API-->>Frontend: {status: pending | ready}
+        API-->>Frontend: Ticket status
     end
 
-    Frontend->>API: GET /v1/tools/word_trend_speeches/page/{ticket_id}?page=1
-    API->>ResultStore: load_artifact + slice page
-    ResultStore-->>API: page rows
-    API-->>Frontend: 200 WordTrendSpeechesPageResult
-    Frontend-->>User: render speeches tab
+    opt Query ready
+        Frontend->>API: GET /v1/tools/word_trend_speeches/page/{ticket_id}
+        API->>WTSTS: Load and page results
+        WTSTS->>ResultStore: Read artifact and sorted positions
+        API-->>Frontend: 200 WordTrendSpeechesPageResult
+        Frontend-->>User: Render speeches tab
+    end
+```
+
+---
+
+## Speech Text on Demand
+
+Opening a speech row fetches its full text by `speech_id`. This read uses the speech repository, not the query ticket or CQP. See [the speeches router](../api_swedeb/api/v1/endpoints/speeches_router.py) and [SearchService](../api_swedeb/api/services/search_service.py).
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Row as Expanded speech row
+    participant API as Speeches router
+    participant Search as SearchService
+    participant Repository as SpeechRepository
+
+    User->>Row: Expand speech
+    Row->>API: GET /v1/tools/speeches/{speech_id}
+    API->>Search: get_speech(speech_id)
+    Search->>Repository: Look up speech in prebuilt corpus
+    Repository-->>Search: Speech
+    Search-->>API: Speech
+    API-->>Row: speech_text, speaker_note, page_number
+    Row-->>User: Display speech text
 ```
 
 ---
 
 ## N-grams Flow
 
-**Status**: Active runtime. Three-phase delivery: pre-search estimate (Phase 1), single-process ticketed path (Phase 2), and progressive multiprocess running aggregate (Phase 3). See [docs/proposals/done/PAGED_NGRAM_RESULTS_DESIGN.md](proposals/done/PAGED_NGRAM_RESULTS_DESIGN.md) for the full proposal.
-
-The synchronous `GET /v1/tools/ngrams/{search}` endpoint has been moved to `deprecated_endpoints.py`; the ticketed path is the primary flow. The pre-search estimate reuses `WordTrendsService.estimate_hits()` (DTM column sum), consistent with the KWIC estimate endpoint. The ticket query itself uses the CWB/CQP path.
+The [n-gram router](../api_swedeb/api/v1/endpoints/ngrams_router.py) estimates single-token input using the DTM. The ticketed search uses CWB/CQP and supports phrases. With Celery enabled it publishes snapshots of a running aggregate while shards finish.
 
 ### Sequence: N-gram pre-search estimate
 
@@ -662,25 +582,22 @@ sequenceDiagram
 
     actor User
     participant Frontend as Frontend<br/>(nGramDataStore)
-    participant API as API<br/>(tool_router)
-    participant WTS as WordTrendsService<br/>(estimate_hits)
+    participant API as N-gram router
+    participant WTS as WordTrendsService
 
-    User->>Frontend: type word / change filter (debounce)
-    Frontend->>API: GET /v1/tools/ngrams/estimate?word=X&from_year=…
-    API->>WTS: estimate_hits(proxy_token, filter_opts)
-    Note over WTS: DTM column sum with filter applied\n< 20 ms, no CQP query\nFor phrases: first whitespace-split token used as proxy
-    WTS-->>API: count (int | None)
-    API-->>Frontend: 200 {estimated_hits: N, in_vocabulary: true|false}
-
-    alt in_vocabulary: false
-        Frontend-->>User: grey "not in vocabulary" banner
-    else estimated_hits < threshold (10 000)
-        Frontend-->>User: green "~N träffar förväntade" banner
-    else estimated_hits ≥ threshold
-        Frontend-->>User: amber "~N träffar — stor träffmängd" banner
+    User->>Frontend: Change search text or filters
+    Frontend->>API: GET /v1/tools/ngrams/estimate
+    alt Exactly one token
+        API->>WTS: estimate_hits(token, filter_opts)
+        WTS-->>API: Filtered DTM column sum, or no match
+        API-->>Frontend: estimated_hits, in_vocabulary
+        Frontend-->>User: Show estimate or vocabulary message
+    else Not exactly one token
+        API-->>Frontend: estimated_hits and in_vocabulary are null
+        Frontend-->>User: Hide estimate
     end
 
-    Note over Frontend: estimate does not block the search\nFor multi-token input, estimate is a loose upper bound
+    Note over Frontend,WTS: The estimate does not run CQP or block the search
 ```
 
 ### Sequence: Async n-gram ticket flow — progressive running aggregate (production mode)
@@ -691,61 +608,49 @@ sequenceDiagram
 
     actor User
     participant Frontend as Frontend<br/>(nGramDataStore)
-    participant API as API<br/>(tool_router / NGramsTicketService)
-    participant Celery as N-gram Worker<br/>(ngrams queue)
+    participant API as N-gram router
+    participant Celery as N-gram worker
     participant Pool as run_shards<br/>(forkserver children)
     participant ResultStore as ResultStore<br/>(disk + TicketStateStore)
 
     User->>Frontend: enter term + width + mode + filters, click Sök
     Frontend->>API: POST /v1/tools/ngrams/query {search, width, mode, filters}
-    API->>ResultStore: create_ticket() → ticket_id (PENDING)
-    API->>Celery: send_task(execute_ngrams_ticket, ticket_id)
-    API-->>Frontend: 202 {ticket_id, expires_at}
+    API->>ResultStore: Create pending ticket
+    API->>Celery: Queue execute_ngrams_ticket
+    API-->>Frontend: 202 NGramsTicketAccepted
 
-    activate Celery
-    Celery->>Pool: run_shards(ngrams_worker, year-range shards)
-    Celery->>ResultStore: set_shards_total(ticket_id, N)
-
-    loop As each shard completes (completion order)
-        Pool-->>Celery: (shard_index, shard_df)
-        Note over Celery: outer join on ngram → sum window_count,\nconcatenate documents (sorted once at the end)
-        Celery->>ResultStore: store_ngrams_aggregate(ticket_id, df)\nat most once per partial_write_interval_seconds\nwrites current_aggregate.feather atomically (.tmp → rename)
-        ResultStore->>ResultStore: ticket status → PARTIAL\nincrement shards_complete and aggregate_version\nvia TicketStateStore (Redis)
-    end
-
-    loop Frontend polls (every 2 s)
-        Frontend->>API: GET /v1/tools/ngrams/status/{ticket_id}
-        API-->>Frontend: {status: partial, shards_complete: K, aggregate_version: V}
-        alt aggregate_version advanced
-            Frontend->>API: GET /v1/tools/ngrams/page/{ticket_id}?page=P
-            API->>ResultStore: load_artifact → current_aggregate.feather (PARTIAL)
-            ResultStore-->>API: running aggregate DataFrame (K shards merged)
-            API-->>Frontend: page rows (total_hits approximate during PARTIAL)
-            Frontend-->>User: update table in-place\n"Approximate" badge on count column
+    par Worker builds running aggregate
+        Celery->>ResultStore: Record total shard count
+        Celery->>Pool: Run year-range shards
+        loop As each shard completes
+            Pool-->>Celery: Shard counts and speech IDs
+            Celery->>Celery: Merge by ngram and sum counts
+            Celery->>ResultStore: Advance shard progress
+            opt First snapshot or write interval elapsed
+                Celery->>ResultStore: Replace current_aggregate.feather
+                Celery->>ResultStore: Advance aggregate_version in Redis
+            end
+        end
+        Celery->>ResultStore: store_ready() writes final aggregate
+    and Frontend waits for the final result
+        loop Poll until ready
+            Frontend->>API: GET /v1/tools/ngrams/status/{ticket_id}
+            API-->>Frontend: Ticket status, progress, and aggregate_version
+            opt First partial status or newer snapshot available
+                Frontend->>API: GET /v1/tools/ngrams/page/{ticket_id}
+                API->>ResultStore: Read published aggregate
+                API-->>Frontend: Page of partial rows
+                Frontend-->>User: Update table and mark counts approximate
+            end
         end
     end
 
-    Celery->>ResultStore: rename current_aggregate.feather → merged.feather\ndelete temp files, status → READY
-    deactivate Celery
-
-    Frontend->>API: GET /v1/tools/ngrams/status/{ticket_id}
-    API-->>Frontend: {status: ready, aggregate_version: final}
-    Frontend->>API: GET /v1/tools/ngrams/page/{ticket_id}?page=P
-    API->>ResultStore: load_artifact → merged.feather (READY)
-    ResultStore-->>API: final aggregated DataFrame
-    API-->>Frontend: page rows (total_hits final)
-    Frontend-->>User: full result, "Approximate" badge removed
-
-    Note over Frontend,ResultStore: Sort by ngram: stable at all phases\nSort by count: approximate during PARTIAL (counts only increase)
-
-    opt Export
-        Frontend->>API: POST /v1/tools/ngrams/archive/{ticket_id}?format=csv_gz
-        API-->>Frontend: 202 {archive_ticket_id, retrieval_url, expires_at}
-        Note over Frontend,API: archive preparation follows bulk archive flow
-    end
+    Frontend->>API: GET /v1/tools/ngrams/page/{ticket_id}
+    API-->>Frontend: Page from final artifact
+    Frontend-->>User: Show final counts
 ```
 
-**Development mode** (`celery_enabled: false`): `BackgroundTasks` dispatches single-process execution; the `PARTIAL` phase is skipped and the full aggregated result is written directly via `store_ready()`.
+[`NGramsTicketService`](../api_swedeb/api/services/ngrams_ticket_service.py) uses `ngrams.partial_write_interval_seconds` to limit snapshot writes. Progress can advance without a new snapshot. The final result is written separately, even if the last snapshot is recent. With Celery disabled, the query skips partial delivery and writes the final artifact directly.
 
 ### Sequence: Synchronous n-gram query (deprecated)
 
@@ -755,38 +660,67 @@ sequenceDiagram
 sequenceDiagram
     title N-grams Flow — Synchronous (Deprecated)
 
-    actor User
-    participant Frontend as Frontend<br/>(nGramDataStore)
+    actor Client
     participant API as API<br/>(deprecated_endpoints)
     participant NGS as NGramsService
     participant Mapper as mappers
     participant CWB as CWB Corpus<br/>(ccc / CQP)
 
-    User->>Frontend: enter search term + width + mode + filters, click Sök
-    Frontend->>API: GET /v1/tools/ngrams/{search}?width=3&mode=sliding&from_year=…
+    Client->>API: GET /v1/tools/ngrams/{search}
 
     API->>API: get_cwb_corpus() → ccc.Corpus instance
-    API->>NGS: get_ngrams(search_term, commons, corpus, width, mode)
+    API->>NGS: get_ngrams() with search options and corpus
 
     NGS->>Mapper: query_params_to_CQP_opts(commons, word_targets)
     Mapper-->>NGS: CQP opts list
 
     NGS->>CWB: execute CQP query via ccc
-    Note over CWB: Full-text index query\nno DTM involved
+    Note over CWB: Full-text index query, no DTM involved
     CWB-->>NGS: concordance / frequency data
 
-    NGS->>NGS: compute n-gram frequencies\napply threshold filter
+    NGS->>NGS: Compute n-gram frequencies
     NGS-->>API: NGramResult schema
 
-    API-->>Frontend: 200 {ngrams: [{ngram, count}]}
-    Frontend-->>User: render n-gram table
+    API-->>Client: 200 NGramResult
 ```
+
+---
+
+## N-gram Results and Speech Exports
+
+A ready n-gram ticket supports two exports: the result table or the full text of every speech referenced by that table. The [n-gram router](../api_swedeb/api/v1/endpoints/ngrams_router.py) prepares a separate archive ticket for either one; both use the same downloads API.
+
+```mermaid
+flowchart LR
+    ticket["Ready n-gram ticket"] --> table["Export result table"]
+    ticket --> speech["Export referenced speeches"]
+
+    table --> rows["Read final n-gram rows"]
+    rows --> tableJob["Write table archive<br/>FastAPI background task"]
+
+    speech --> ids["Deduplicate IDs from documents<br/>in first-seen order"]
+    ids -->|None| empty["Return 422"]
+    ids -->|IDs found| textJob["Write full-text archive<br/>Celery or BackgroundTasks"]
+
+    tableJob --> ready["Ready archive ticket"]
+    textJob --> ready
+    ready --> download["Generic download API"]
+
+    classDef service fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef storage fill:#e7f2e9,stroke:#678a72,color:#203327;
+    classDef failed fill:#f5e8e8,stroke:#a27777,color:#392828;
+    class table,speech,rows,ids,tableJob,textJob service;
+    class ticket,ready,download storage;
+    class empty failed;
+```
+
+`POST /v1/tools/ngrams/archive/{ticket_id}` exports the table. `POST /v1/tools/ngrams/speeches/archive/{ticket_id}` stores the deduplicated IDs on the new archive ticket and reuses the [speech archive job](#ticket-based-bulk-archive-generation-speeches--word-trend-speeches). The job still reads the source ticket for metadata.
 
 ---
 
 ## Metadata Bootstrap and Filter Hydration
 
-**Status**: Active runtime. Metadata is fetched once at frontend startup to populate filter dropdowns.
+`App.vue` starts metadata requests before mounting. As the responses arrive, `metaDataStore` populates filter options and initializes the selected year range.
 
 ### Sequence: app boot metadata hydration
 
@@ -795,43 +729,37 @@ sequenceDiagram
     title Frontend Metadata Bootstrap
 
     actor User
-    participant App as App.vue / boot
-    participant MetaStore as metaDataStore<br/>(Pinia)
-    participant API as API<br/>(metadata_router)
-    participant MetaSvc as MetadataService
-    participant Codecs as PersonCodecs<br/>(SQLite-backed)
+    participant App as App.vue
+    participant MetaStore as metaDataStore
+    participant API as Metadata router
 
-    User->>App: open application in browser
-    App->>MetaStore: initialize()
+    User->>App: Open application
+    App->>MetaStore: fetchAllMetaData()
 
-    par Parallel metadata fetches
-        MetaStore->>API: GET /v1/metadata/parties
-        MetaStore->>API: GET /v1/metadata/genders
-        MetaStore->>API: GET /v1/metadata/chambers
-        MetaStore->>API: GET /v1/metadata/office_types
+    par Year bounds
         MetaStore->>API: GET /v1/metadata/start_year
+        API-->>MetaStore: First year
         MetaStore->>API: GET /v1/metadata/end_year
+        API-->>MetaStore: Last year
+        MetaStore->>MetaStore: Set year options and defaults
+    and Filter lookups
+        MetaStore->>API: Fetch parties, genders, chambers, and offices
+        API-->>MetaStore: Metadata lists
+        MetaStore->>MetaStore: Update filter options
+    and Speakers
+        MetaStore->>API: GET /v1/metadata/speakers
+        API-->>MetaStore: Speaker list
+        MetaStore->>MetaStore: Update speaker options
     end
-
-    API->>MetaSvc: get_parties() / get_genders() / …
-    MetaSvc->>Codecs: read codec tables
-    Codecs-->>MetaSvc: decoded lookup DataFrames
-    MetaSvc-->>API: Pydantic response models
-    API-->>MetaStore: 200 metadata lists
-
-    MetaStore->>MetaStore: populate options\n(party[], gender[], chamber[])\nset default year range
-
-    MetaStore-->>App: filters ready
-    App-->>User: render tool pages with populated filter dropdowns
-
-    Note over MetaStore: Speaker search is lazy:\nGET /v1/metadata/speakers?{query}\nfired on demand from filter input
 ```
+
+The [metadata router](../api_swedeb/api/v1/endpoints/metadata_router.py) gets year bounds from `CorpusLoader`, filter lists from `MetadataService`, and speakers from `SearchService`.
 
 ---
 
 ## Synchronous KWIC Flow (Deprecated)
 
-**Status**: Active but deprecated. The ticketed `POST /kwic/query` path is the recommended replacement. The synchronous path remains for backwards compatibility and is documented here as a baseline comparison.
+**Status**: Deprecated compatibility route. Use `POST /v1/tools/kwic/query` for ticketed results.
 
 ### Sequence: synchronous KWIC (single request, cut-off enforced)
 
@@ -839,16 +767,14 @@ sequenceDiagram
 sequenceDiagram
     title Synchronous KWIC Flow (Deprecated)
 
-    actor User
-    participant Frontend as Frontend
+    actor Client
     participant API as API<br/>(deprecated_endpoints)
     participant KS as KWICService
     participant Mapper as mappers
     participant CWB as CWB Corpus<br/>(ccc / CQP)
     participant SpeechIndex as Prebuilt Speech Index<br/>(CorpusLoader)
 
-    User->>Frontend: submit KWIC search
-    Frontend->>API: GET /v1/tools/kwic/{search}?lemmatized=true&words_before=2&words_after=2&cut_off=200000&…filters
+    Client->>API: GET /v1/tools/kwic/{search}
 
     API->>API: get_cwb_corpus() → ccc.Corpus instance
     API->>KS: get_kwic(corpus, commons, keywords, lemmatized, cut_off=200000)
@@ -857,114 +783,82 @@ sequenceDiagram
     Mapper-->>KS: CQP opts
 
     KS->>CWB: execute CQP query
-    Note over CWB: Applies cut_off at CQP level\nreturns at most cut_off concordance rows
     CWB-->>KS: concordance DataFrame
 
-    KS->>SpeechIndex: join by speech_id to enrich with\nname, party, year, date, chamber…
+    KS->>SpeechIndex: Join speech metadata by speech_id
     SpeechIndex-->>KS: enriched KWIC DataFrame
 
     KS-->>API: KWIC DataFrame
     API->>Mapper: kwic_to_api_model(df)
     Mapper-->>API: KeywordInContextResult schema
-    API-->>Frontend: 200 {kwic_list: […], total: N}
+    API-->>Client: 200 KeywordInContextResult
 
-    Frontend-->>User: render KWIC table
-
-    Note over API,KS: Entire result must fit in one response.\nFor large corpora or broad queries use\nPOST /kwic/query (ticketed path).
+    Note over API,KS: The route passes cut_off to the service<br/>and returns the result in one response
 ```
 
 ---
 
 ## ResultStore Artifact Layout
 
-**Status**: Active runtime. Describes disk layout and in-memory caching structures used by `ResultStore`.
+[`ResultStore`](../api_swedeb/api/services/result_store.py) keeps query and archive files under `cache.root_dir`. Ticket metadata lives in Redis when configured, or in memory otherwise. DataFrame and sorted-position caches are local to each process and keyed by artifact version.
 
 ### Component: ResultStore storage structure
 
 ```mermaid
-flowchart TD
-    subgraph ResultStore["ResultStore (runtime object)"]
-        direction TB
-        tickets["_tickets: dict[ticket_id → TicketMeta]\nin-process, per-worker"]
-        cache["_artifact_cache: LRU dict\ncaches recently read DataFrames"]
-        tss["TicketStateStore\nRedis-backed optional\nshares shards_complete, shards_total\nacross multiple API processes"]
-        tickets --- tss
-    end
+flowchart LR
+    store["ResultStore"] --> state{"Ticket metadata"}
+    state -->|Backend configured| redis["TicketStateStore in Redis"]
+    state -->|Otherwise| memory["In-process ticket map"]
+    store --> cache["Local page caches"]
+    store --> disk["cache.root_dir"]
 
-    subgraph Disk["Disk: cache.root_dir/"]
-        direction TB
-        pending["{ticket_id}/\n(during KWIC shard execution)"]
-        shards["{ticket_id}/shard_0000.feather\n{ticket_id}/shard_0001.feather\n…"]
-        merged["{ticket_id}/merged.feather\n(after store_shards_ready)"]
-        archive["{archive_ticket_id}.feather\n(or .jsonl.gz / .zip / .xlsx)"]
+    disk -->|KWIC partial| shards["{ticket_id}/shard_NNNN.feather"]
+    disk -->|N-gram snapshot| aggregate["{ticket_id}/current_aggregate.feather"]
+    disk -->|Final query| result["{ticket_id}.feather"]
+    disk -->|Completed export| archive["archives/{archive_ticket_id}.{suffix}"]
 
-        pending --> shards
-        shards -->|"all shards done\nmerge + delete shard dir"| merged
-    end
-
-    subgraph Lifecycle["Ticket lifecycle on disk"]
-        direction LR
-        s1[PENDING\nno file yet] --> s2
-        s2[PARTIAL\nshard_*.feather growing] --> s3
-        s3[READY\nmerged.feather present] --> s4
-        s4[EXPIRED\nfiles deleted on cleanup]
-
-        s1_alt[PENDING\nno file yet] -->|"single-process"| s3
-    end
-
-    ResultStore -->|read/write artifacts| Disk
-    cache -->|"populated on GET /page or /download"| merged
-
-    classDef store fill:#e8f0fb,stroke:#5c8ac8,color:#1a2a4a;
-    classDef disk fill:#f0fbe8,stroke:#5ca85c,color:#1a3a1a;
-    classDef state fill:#fff7d6,stroke:#d6a300,color:#2b2b2b;
-    class tickets,cache,tss store;
-    class pending,shards,merged,archive disk;
-    class s1,s2,s3,s4,s1_alt state;
+    classDef service fill:#e8eff7,stroke:#70889f,color:#243447;
+    classDef storage fill:#e7f2e9,stroke:#678a72,color:#203327;
+    class store,state,cache service;
+    class redis,memory,disk,shards,aggregate,result,archive storage;
 ```
+
+Final query files are published by replacing a temporary file. KWIC removes its shard directory after merging. N-grams write the final result separately; the snapshot directory is removed during ticket cleanup.
 
 ---
 
 ## Frontend Store Dependencies
 
-**Status**: Active runtime. Shows which Pinia stores depend on which, and which API endpoint groups each store owns.
+Arrows point from the Pinia store that calls a dependency to the store or module it uses. The labels group API calls by purpose rather than listing every route.
 
 ### Component: Pinia store graph and API ownership
 
 ```mermaid
-flowchart TD
+flowchart LR
     subgraph Shared["Shared / cross-cutting"]
-        metaStore["metaDataStore\n─────────────\nGET /v1/metadata/parties\nGET /v1/metadata/genders\nGET /v1/metadata/chambers\nGET /v1/metadata/office_types\nGET /v1/metadata/start_year\nGET /v1/metadata/end_year\nGET /v1/metadata/speakers (lazy)"]
-
-        ticketPolling["ticketPolling\n(utility module)\n─────────────\npollArchiveTicket()\ngetTicketPollDelayMs()"]
-
-        downloadStore["downloadDataStore\n─────────────\nGET /v1/downloads/{id}\nGET /v1/downloads/{id}/download"]
+        metaStore["metaDataStore<br/>Metadata and selected filters"]
+        ticketPolling["ticketPolling<br/>Polling and backoff helpers"]
+        downloadStore["downloadDataStore<br/>File saving and speech ZIP helpers"]
     end
 
     subgraph Tools["Tool stores"]
-        kwicStore["kwicDataStore\n─────────────\nGET /v1/tools/kwic/estimate\nPOST /v1/tools/kwic/query\nGET /v1/tools/kwic/status/{id}\nGET /v1/tools/kwic/results/{id}\nGET /v1/tools/kwic/download/{id}\nPOST /v1/tools/kwic/archive/{id}"]
-
-        speechesStore["speechesDataStore\n─────────────\nPOST /v1/tools/speeches/query\nGET /v1/tools/speeches/status/{id}\nGET /v1/tools/speeches/page/{id}\nPOST /v1/tools/speeches/archive/{id}"]
-
-        wtStore["wordTrendsDataStore\n─────────────\nGET /v1/tools/word_trends/{search}\nPOST /v1/tools/word_trend_speeches/query\nGET /v1/tools/word_trend_speeches/status/{id}\nGET /v1/tools/word_trend_speeches/page/{id}\nPOST /v1/tools/word_trend_speeches/archive/{id}"]
-
-        ngramStore["nGramDataStore\n─────────────\nGET /v1/tools/ngrams/{search}"]
+        kwicStore["kwicDataStore<br/>KWIC tickets and exports"]
+        speechesStore["speechesDataStore<br/>Speech tickets, text, and exports"]
+        wtStore["wordTrendsDataStore<br/>Chart and speech tickets"]
+        ngramStore["nGramDataStore<br/>N-gram tickets and exports"]
+        innerStore["innerNGramDataStore<br/>KWIC drill-down and speech export"]
     end
 
-    metaStore -->|getSelectedParams\ngetSelectedKwicTicketFilters| kwicStore
-    metaStore -->|getSelectedParams| speechesStore
-    metaStore -->|getSelectedParams\ngetSelectedKwicTicketFilters| wtStore
-    metaStore -->|getSelectedParams| ngramStore
+    kwicStore & speechesStore & wtStore & ngramStore & innerStore --> metaStore
+    kwicStore & speechesStore & wtStore & ngramStore & innerStore --> downloadStore
+    kwicStore & speechesStore & wtStore & ngramStore & innerStore --> ticketPolling
+    downloadStore --> metaStore
+    downloadStore --> ticketPolling
 
-    ticketPolling -->|pollArchiveTicket| kwicStore
-    ticketPolling -->|pollArchiveTicket| speechesStore
-    ticketPolling -->|pollArchiveTicket| wtStore
-
-    downloadStore -->|pollArchiveTicket| ticketPolling
-    downloadStore -->|getSelectedParams| metaStore
-
-    classDef shared fill:#f0fbe8,stroke:#5ca85c,color:#1a3a1a;
-    classDef tool fill:#e8f0fb,stroke:#5c8ac8,color:#1a2a4a;
+    classDef shared fill:#e7f2e9,stroke:#678a72,color:#203327;
+    classDef tool fill:#e8eff7,stroke:#70889f,color:#243447;
     class metaStore,ticketPolling,downloadStore shared;
-    class kwicStore,speechesStore,wtStore,ngramStore tool;
+    class kwicStore,speechesStore,wtStore,ngramStore,innerStore tool;
 ```
+
+`DownloadRetrievalPage.vue` calls `/v1/downloads` directly and uses `downloadDataStore` to save the response. It does not depend on the originating tool store.
