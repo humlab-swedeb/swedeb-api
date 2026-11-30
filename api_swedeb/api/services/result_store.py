@@ -65,6 +65,18 @@ class ResultStoreNotFound(ResultStoreError):
     pass
 
 
+def _artifact_version(ticket: TicketMeta) -> str:
+    """Returns the cache version of the artifact that ``load_artifact`` serves for *ticket*.
+
+    A partial result is cached per ``shards_complete``. The final result is a different
+    artifact even when ``shards_complete`` has not changed: since partial n-gram writes are
+    throttled, a READY ticket keeps the ``shards_complete`` of its last partial write.
+    """
+    if ticket.status == TicketStatus.PARTIAL:
+        return f"partial-{ticket.shards_complete}"
+    return "ready"
+
+
 class ResultStore:
     ARTIFACT_SUFFIX = ".feather"
     PARTIAL_SUFFIX = ".partial"
@@ -101,10 +113,11 @@ class ResultStore:
         self._started = False
         self._tickets: dict[str, TicketMeta] = {}
         self._cleanup_task: asyncio.Task[None] | None = None
-        self._artifact_cache: OrderedDict[tuple[str, int], pd.DataFrame] = OrderedDict()
-        self._artifact_cache_sizes: dict[tuple[str, int], int] = {}
+        # Both caches are keyed by (ticket_id, artifact version); see _artifact_version.
+        self._artifact_cache: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
+        self._artifact_cache_sizes: dict[tuple[str, str], int] = {}
         self._sorted_positions_cache: OrderedDict[
-            tuple[str, int, tuple[str, ...], tuple[bool, ...]], tuple[int, ...]
+            tuple[str, str, tuple[str, ...], tuple[bool, ...]], tuple[int, ...]
         ] = OrderedDict()
 
     @classmethod
@@ -410,9 +423,9 @@ class ResultStore:
                     self._delete_ticket_locked(ticket_id)
             raise ResultStoreNotFound("Ticket artifact not found or expired")
 
-        shards_complete = ticket.shards_complete
+        version = _artifact_version(ticket)
         with self._lock:
-            cache_key = (ticket_id, shards_complete)
+            cache_key = (ticket_id, version)
             cached = self._artifact_cache.get(cache_key)
             if cached is not None:
                 self._artifact_cache.move_to_end(cache_key)
@@ -428,7 +441,7 @@ class ResultStore:
             raise ResultStoreNotFound("Ticket artifact not found or expired") from exc
 
         with self._lock:
-            self._cache_artifact_locked(ticket_id, shards_complete, artifact)
+            self._cache_artifact_locked(ticket_id, version, artifact)
         return artifact
 
     def _load_partial_artifact(self, ticket: TicketMeta) -> pd.DataFrame:
@@ -438,9 +451,9 @@ class ResultStore:
         from the shard directory.
         For KWIC tickets (per-shard model): concatenates ``shard_*.feather`` files.
         """
-        shards_complete = ticket.shards_complete
+        version = _artifact_version(ticket)
         with self._lock:
-            cache_key = (ticket.ticket_id, shards_complete)
+            cache_key = (ticket.ticket_id, version)
             cached = self._artifact_cache.get(cache_key)
             if cached is not None:
                 self._artifact_cache.move_to_end(cache_key)
@@ -461,7 +474,7 @@ class ResultStore:
                 merged = pd.DataFrame(columns=["ngram", "window_count", "documents"])
             merged[TICKET_ROW_ID] = range(len(merged))
             with self._lock:
-                self._cache_artifact_locked(ticket.ticket_id, shards_complete, merged)
+                self._cache_artifact_locked(ticket.ticket_id, version, merged)
             return merged
 
         shard_files = sorted(shard_dir.glob("shard_*.feather"))
@@ -488,7 +501,7 @@ class ResultStore:
         merged[TICKET_ROW_ID] = range(len(merged))
 
         with self._lock:
-            self._cache_artifact_locked(ticket.ticket_id, shards_complete, merged)
+            self._cache_artifact_locked(ticket.ticket_id, version, merged)
         return merged
 
     def get_sorted_positions(
@@ -499,21 +512,26 @@ class ResultStore:
         sort_columns: Sequence[str],
         ascending: Sequence[bool],
     ) -> tuple[int, ...]:
-        # Use the row count of the *provided* snapshot as the cache discriminator so
-        # that a caller which already loaded `data` cannot receive positions computed
-        # from a later, larger snapshot (which would produce out-of-bounds indices).
-        row_count = len(data.index)
-        cache_key = (ticket_id, row_count, tuple(sort_columns), tuple(ascending))
-
+        # Positions are cached under the version of the cached artifact that *is* `data`, so a
+        # caller never gets positions computed from another snapshot of the same ticket, such as
+        # a partial result with the same row count. Data that is not in the artifact cache gets
+        # its positions computed but not cached.
         with self._lock:
-            cached = self._sorted_positions_cache.get(cache_key)
-            if cached is not None:
-                self._sorted_positions_cache.move_to_end(cache_key)
-                return cached
+            version = next(
+                (key[1] for key, cached_artifact in self._artifact_cache.items() if cached_artifact is data),
+                None,
+            )
+            cache_key = (ticket_id, version, tuple(sort_columns), tuple(ascending)) if version else None
+            if cache_key is not None:
+                cached = self._sorted_positions_cache.get(cache_key)
+                if cached is not None:
+                    self._sorted_positions_cache.move_to_end(cache_key)
+                    return cached
 
         positions = self._build_sorted_positions(data, sort_columns=sort_columns, ascending=ascending)
-        with self._lock:
-            self._cache_sorted_positions_locked(cache_key, positions)
+        if cache_key is not None:
+            with self._lock:
+                self._cache_sorted_positions_locked(cache_key, positions)
         return positions
 
     def store_ready(
@@ -1065,7 +1083,7 @@ class ResultStore:
         for k in sorted_keys:
             self._sorted_positions_cache.pop(k, None)
 
-    def _cache_artifact_locked(self, ticket_id: str, shards_complete: int, artifact: pd.DataFrame) -> None:
+    def _cache_artifact_locked(self, ticket_id: str, version: str, artifact: pd.DataFrame) -> None:
         """Cache an artifact version, bounded by entry count and by total memory.
 
         A new version of a ticket replaces its older versions. Entries are evicted oldest first
@@ -1073,7 +1091,7 @@ class ResultStore:
         """
         if self.artifact_cache_max_entries <= 0:
             return
-        cache_key = (ticket_id, shards_complete)
+        cache_key = (ticket_id, version)
         for key in [k for k in self._artifact_cache if k[0] == ticket_id and k != cache_key]:
             self._drop_cached_artifact_locked(key)
         size = int(artifact.memory_usage(deep=True).sum())
@@ -1089,7 +1107,7 @@ class ResultStore:
             oldest, _ = self._artifact_cache.popitem(last=False)
             self._artifact_cache_sizes.pop(oldest, None)
 
-    def _drop_cached_artifact_locked(self, cache_key: tuple[str, int]) -> None:
+    def _drop_cached_artifact_locked(self, cache_key: tuple[str, str]) -> None:
         self._artifact_cache.pop(cache_key, None)
         self._artifact_cache_sizes.pop(cache_key, None)
 
@@ -1099,7 +1117,7 @@ class ResultStore:
 
     def _cache_sorted_positions_locked(
         self,
-        cache_key: tuple[str, int, tuple[str, ...], tuple[bool, ...]],
+        cache_key: tuple[str, str, tuple[str, ...], tuple[bool, ...]],
         positions: tuple[int, ...],
     ) -> None:
         if self.sorted_positions_cache_max_entries <= 0:
