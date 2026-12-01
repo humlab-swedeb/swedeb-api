@@ -281,8 +281,12 @@ class NGramsTicketService:
         page_size: int,
         sort_by: NGramsTicketSortBy | None,
         sort_order: SortOrder,
+        include_documents: bool = True,
     ) -> NGramsPage | NGramsTicketStatus:
-        """Return a page of n-gram results, or a status model when the ticket is not yet ready."""
+        """Return a page of n-gram results, or a status model when the ticket is not yet ready.
+
+        Without *include_documents*, items carry only ``document_count`` and an empty ``documents`` list.
+        """
         with _log_if_slow("page", ticket_id):
             result_store.touch_ticket(ticket_id)
             if ConfigValue("development.celery_enabled", default=False).resolve():
@@ -293,6 +297,7 @@ class NGramsTicketService:
                     page_size=page_size,
                     sort_by=sort_by,
                     sort_order=sort_order,
+                    include_documents=include_documents,
                 )
             return self._get_page_result_local(
                 ticket_id=ticket_id,
@@ -301,6 +306,7 @@ class NGramsTicketService:
                 page_size=page_size,
                 sort_by=sort_by,
                 sort_order=sort_order,
+                include_documents=include_documents,
             )
 
     # ------------------------------------------------------------------
@@ -348,6 +354,7 @@ class NGramsTicketService:
         page_size: int,
         sort_by: NGramsTicketSortBy | None,
         sort_order: SortOrder,
+        include_documents: bool = True,
     ) -> NGramsPage | NGramsTicketStatus:
         status_model: NGramsTicketStatus = self._get_celery_status(ticket_id, result_store)
         ticket = result_store.require_ticket(ticket_id)
@@ -362,6 +369,7 @@ class NGramsTicketService:
             page_size=page_size,
             sort_by=sort_by,
             sort_order=sort_order,
+            include_documents=include_documents,
         )
 
     def _get_page_result_local(
@@ -373,6 +381,7 @@ class NGramsTicketService:
         page_size: int,
         sort_by: NGramsTicketSortBy | None,
         sort_order: SortOrder,
+        include_documents: bool = True,
     ) -> NGramsPage | NGramsTicketStatus:
         ticket: TicketMeta = result_store.require_ticket(ticket_id)
         status_model: NGramsTicketStatus = self._status_model(
@@ -412,7 +421,7 @@ class NGramsTicketService:
             )
             page_frame = data.iloc[list(sorted_positions[start:end])].drop(columns=[TICKET_ROW_ID], errors="ignore")
 
-        items = self._rows_to_items(page_frame)
+        items = self._rows_to_items(page_frame, include_documents=include_documents)
         expires_at: datetime = ticket.expires_at if ticket is not None else (datetime.now(UTC) + timedelta(seconds=600))
         aggregate_version = result_store.get_aggregate_version(ticket_id)
 
@@ -452,7 +461,7 @@ class NGramsTicketService:
             return (TICKET_ROW_ID,), (True,)
         return (sort_by.value, TICKET_ROW_ID), (sort_order == SortOrder.asc, True)
 
-    def _rows_to_items(self, frame: pd.DataFrame) -> list[NGramsPageItem]:
+    def _rows_to_items(self, frame: pd.DataFrame, *, include_documents: bool = True) -> list[NGramsPageItem]:
         items: list[NGramsPageItem] = []
         for row in frame.itertuples(index=False):
             docs_raw = getattr(row, "documents", "")
@@ -463,7 +472,8 @@ class NGramsTicketService:
                 NGramsPageItem(
                     ngram=str(getattr(row, "ngram", "")),
                     count=int(getattr(row, "window_count", 0)),
-                    documents=docs,
+                    document_count=len(docs),
+                    documents=docs if include_documents else [],
                 )
             )
         return items
