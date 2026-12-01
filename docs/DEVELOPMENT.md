@@ -130,7 +130,7 @@ Both instruction checks are read-only. [Pre-commit](../.pre-commit-config.yaml) 
 
 ### Branch and PR flow
 
-Branch from `dev` and open pull requests back to `dev`. The `test`, `staging`, and `main` branches are for promotion; see [OPERATIONS.md](./OPERATIONS.md).
+Branch from `dev` and open pull requests back to `dev`. The `staging` and `main` branches are for promotion, in order `dev` → `staging` → `main`; see [OPERATIONS.md](./OPERATIONS.md).
 
 ### Commit conventions
 

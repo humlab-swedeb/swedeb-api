@@ -33,7 +33,7 @@ To apply changes to the standalone API and workers, run `make check-idle && make
 Check `Image=` in the installed API and worker units before choosing a deployment command:
 
 - **Local image** (`localhost/swedeb-api:staging` in the checked-in units): follow the [standalone deployment procedure](./OPERATIONS.md#standalone-image-with-rootless-quadlets). It builds the image on the host. Pulling from GHCR does not update this tag.
-- **GHCR image** (`ghcr.io/humlab-swedeb/swedeb-api:<tag>`): use [`./manage-target staging deploy`](../manage-target) for the staging tag or `./manage-target production deploy --image-tag <version>` with the approved version. The helper pulls that tag and reinstalls the deployment. It does not change `Image=` or ship configuration files, so confirm that the installed units select the tag before deploying.
+- **GHCR image** (`ghcr.io/humlab-swedeb/swedeb-api:<tag>`): not available for now, because the GHCR workflows are disabled and publish no new images. Once they are re-enabled, use [`./manage-target staging deploy`](../manage-target) for the staging tag or `./manage-target production deploy --image-tag <version>` with the approved version. The helper pulls that tag and reinstalls the deployment. It does not change `Image=` or ship configuration files, so confirm that the installed units select the tag before deploying.
 
 ## How do I open a shell in a container?
 

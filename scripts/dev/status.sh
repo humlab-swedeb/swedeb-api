@@ -23,6 +23,7 @@ if [[ -f pyproject.toml ]]; then
   cmd_semantic="make semantic-graphify"
   cmd_wiki="make graphify-wiki"
   cmd_claude_rules="make claude-rules"
+  promotion_order=(dev staging main)
 else
   project="swedeb_frontend"
   cmd_install_graphify='uv tool install "graphifyy[all]", then pnpm install-hooks'
@@ -31,6 +32,7 @@ else
   cmd_semantic="pnpm graphify:semantic"
   cmd_wiki="pnpm graphify:wiki"
   cmd_claude_rules="pnpm claude-rules"
+  promotion_order=(dev test staging main)
 fi
 
 if [[ -t 1 ]]; then
@@ -208,11 +210,11 @@ fi
 # --- branches and promotion ----------------------------------------------------------------
 section "Branches (as of the last git fetch)"
 ahead() { git rev-list --count "$1..$2" 2>/dev/null || echo "?"; }
-# Promotion order is dev -> test -> staging -> main. A branch missing from origin is skipped, and
+# The promotion order is set per repository above. A branch missing from origin is skipped, and
 # the branches on each side of it are compared directly.
 promotion=()
 missing=()
-for b in dev test staging main; do
+for b in "${promotion_order[@]}"; do
   if git rev-parse -q --verify "origin/$b" >/dev/null; then promotion+=("$b"); else missing+=("$b"); fi
 done
 if (( ${#missing[@]} > 0 )); then
