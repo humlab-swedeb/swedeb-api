@@ -1,5 +1,6 @@
 import asyncio
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -13,12 +14,14 @@ import pytest
 from redis.exceptions import ResponseError
 
 from api_swedeb.api.services.result_store import (
+    TICKET_ROW_ID,
     WORK_FINISH_MARGIN_SECONDS,
     ResultStore,
     ResultStoreCapacityError,
     ResultStoreNotFound,
     ResultStorePendingLimitError,
     TicketStatus,
+    record_timings,
 )
 from api_swedeb.api.services.ticket_state_store import TicketStateStore, serialize_ticket_meta
 
@@ -388,7 +391,7 @@ def test_result_store_caches_loaded_artifact_and_sorted_positions(tmp_path) -> N
         assert read_feather.call_count == 1
         assert first.to_dict(orient="records") == second.to_dict(orient="records")
         assert build_positions.call_count == 1
-        assert first_positions == second_positions == (1, 0)
+        assert first_positions.tolist() == second_positions.tolist() == [1, 0]
     finally:
         asyncio.run(store.shutdown())
 
@@ -927,7 +930,7 @@ def test_result_store_does_not_reuse_sorted_positions_across_artifact_versions(t
         partial_loaded = store.load_artifact(ticket.ticket_id)
         assert store.get_sorted_positions(
             ticket.ticket_id, data=partial_loaded, sort_columns=["ngram"], ascending=[True]
-        ) == (1, 0)
+        ).tolist() == [1, 0]
 
         final = pd.DataFrame({"ngram": ["a", "b"], "window_count": [1, 2], "documents": ["i-2", "i-1"]})
         final.to_feather(store.artifact_path(ticket.ticket_id))
@@ -936,7 +939,7 @@ def test_result_store_does_not_reuse_sorted_positions_across_artifact_versions(t
         final_loaded = store.load_artifact(ticket.ticket_id)
         assert store.get_sorted_positions(
             ticket.ticket_id, data=final_loaded, sort_columns=["ngram"], ascending=[True]
-        ) == (0, 1)
+        ).tolist() == [0, 1]
     finally:
         asyncio.run(store.shutdown())
 
@@ -1462,5 +1465,114 @@ def test_set_shards_total_reserved_bytes_blocks_second_ticket_when_capacity_exha
         second = store.create_ticket(query_meta={"search": "b"})
         with pytest.raises(ResultStoreCapacityError):
             store.set_shards_total(second.ticket_id, n=1, reserved_bytes=200_000)
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_get_ticket_hides_expired_ticket_without_running_cleanup(tmp_path) -> None:
+    """get_ticket must not run the store-wide cleanup; an expired ticket reads as missing until cleanup deletes it."""
+    store = _cache_store(tmp_path)
+    asyncio.run(store.startup())
+    try:
+        ticket = store.create_ticket(query_meta={"search": "och"})
+        store._tickets[ticket.ticket_id] = replace(ticket, expires_at=datetime.now(UTC) - timedelta(seconds=1))
+
+        with patch.object(store, "cleanup_expired", wraps=store.cleanup_expired) as cleanup:
+            assert store.get_ticket(ticket.ticket_id) is None
+            with pytest.raises(ResultStoreNotFound):
+                store.require_ticket(ticket.ticket_id)
+        cleanup.assert_not_called()
+        assert ticket.ticket_id in store._tickets
+
+        store.cleanup_expired()
+        assert ticket.ticket_id not in store._tickets
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_cleanup_loop_runs_cleanup_off_the_event_loop(tmp_path) -> None:
+    """The periodic cleanup waits for the store locks, so it must not run on the event loop thread."""
+    store = _cache_store(tmp_path)
+    cleanup_threads: list[int] = []
+    sleeps: list[float] = []
+
+    async def stop_after_first_cleanup(seconds: float) -> None:
+        sleeps.append(seconds)
+        if len(sleeps) > 1:
+            raise asyncio.CancelledError
+
+    async def run_loop() -> int:
+        with patch("api_swedeb.api.services.result_store.asyncio.sleep", side_effect=stop_after_first_cleanup):
+            await store._cleanup_loop()
+        return threading.get_ident()
+
+    with patch.object(store, "cleanup_expired", side_effect=lambda: cleanup_threads.append(threading.get_ident())):
+        event_loop_thread = asyncio.run(run_loop())
+
+    assert len(cleanup_threads) == 1
+    assert cleanup_threads[0] != event_loop_thread
+
+
+def test_load_artifact_with_arrow_strings_returns_arrow_backed_string_columns(tmp_path) -> None:
+    store = _cache_store(tmp_path)
+    asyncio.run(store.startup())
+    try:
+        frame = pd.DataFrame({"ngram": ["a b", "b c"], "window_count": [2, 1], "documents": ["i-1,i-2", None]})
+
+        partial_ticket = store.create_ticket(query_meta={"search": "och"})
+        store.store_ngrams_aggregate(partial_ticket.ticket_id, df=frame, shards_complete=1, shards_total=2)
+        partial = store.load_artifact(partial_ticket.ticket_id, arrow_strings=True)
+
+        ready_ticket = store.create_ticket(query_meta={"search": "och"})
+        store.store_ready(ready_ticket.ticket_id, df=frame)
+        ready = store.load_artifact(ready_ticket.ticket_id, arrow_strings=True)
+
+        for loaded in (partial, ready):
+            assert isinstance(loaded["ngram"].dtype, pd.ArrowDtype)
+            assert isinstance(loaded["documents"].dtype, pd.ArrowDtype)
+            assert loaded["window_count"].dtype == "int64"
+            assert loaded["ngram"].tolist() == ["a b", "b c"]
+            assert loaded["documents"].iloc[1] is pd.NA
+    finally:
+        asyncio.run(store.shutdown())
+
+
+def test_sorted_positions_are_a_read_only_array_in_sort_order(tmp_path) -> None:
+    store = _cache_store(tmp_path)
+    frame = pd.DataFrame(
+        {
+            "ngram": pd.array(["b", "a", "c"], dtype="string[pyarrow]"),
+            "window_count": [2, 2, 3],
+            TICKET_ROW_ID: range(3),
+        }
+    )
+
+    positions = store.get_sorted_positions(
+        "t", data=frame, sort_columns=["window_count", TICKET_ROW_ID], ascending=[False, True]
+    )
+
+    assert positions.tolist() == [2, 0, 1]
+    assert not positions.flags.writeable
+    assert store.get_sorted_positions("t", data=frame, sort_columns=["ngram"], ascending=[True]).tolist() == [1, 0, 2]
+
+
+def test_record_timings_collects_lock_read_and_sort_time(tmp_path) -> None:
+    store = _cache_store(tmp_path)
+    asyncio.run(store.startup())
+    try:
+        ticket = store.create_ticket(query_meta={"search": "och"})
+        store.store_ready(ticket.ticket_id, df=pd.DataFrame({"ngram": ["a", "b"], "window_count": [1, 2]}))
+
+        with record_timings() as timings:
+            data = store.load_artifact(ticket.ticket_id, arrow_strings=True)
+            store.get_sorted_positions(ticket.ticket_id, data=data, sort_columns=["window_count"], ascending=[False])
+
+        assert {"lock_wait", "read", "sort"} <= set(timings)
+        assert all(seconds >= 0 for seconds in timings.values())
+
+        with record_timings() as outside:
+            pass
+        store.require_ticket(ticket.ticket_id)
+        assert not outside
     finally:
         asyncio.run(store.shutdown())
