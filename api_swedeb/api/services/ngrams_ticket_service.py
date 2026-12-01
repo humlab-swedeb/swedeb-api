@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
@@ -21,6 +22,7 @@ from api_swedeb.api.services.result_store import (
     ResultStoreNotFound,
     TicketMeta,
     TicketStatus,
+    record_timings,
 )
 from api_swedeb.core.configuration import ConfigValue
 from api_swedeb.core.process_pool import shard_deadline
@@ -36,6 +38,24 @@ from api_swedeb.schemas.sort_order import SortOrder
 
 DEFAULT_PAGE_SIZE = 50
 TICKET_ROW_ID = "_ticket_row_id"
+# Status and page requests slower than this are logged with a breakdown of where the time went.
+SLOW_REQUEST_SECONDS = 5.0
+
+
+@contextmanager
+def _log_if_slow(request: str, ticket_id: str) -> Iterator[None]:
+    start = time.perf_counter()
+    with record_timings() as timings:
+        try:
+            yield
+        finally:
+            elapsed = time.perf_counter() - start
+            if elapsed >= SLOW_REQUEST_SECONDS:
+                breakdown = ", ".join(f"{name} {seconds:.1f} s" for name, seconds in sorted(timings.items()))
+                logger.warning(
+                    f"slow n-gram {request} request for ticket {ticket_id}: {elapsed:.1f} s ({breakdown or 'no breakdown'})"
+                )
+
 
 # pylint: disable=import-outside-toplevel
 # ---------------------------------------------------------------------------
@@ -246,10 +266,11 @@ class NGramsTicketService:
 
     def get_status(self, ticket_id: str, result_store: ResultStore) -> NGramsTicketStatus:
         """Return the current status of a ticket."""
-        if ConfigValue("development.celery_enabled", default=False).resolve():
-            return self._get_celery_status(ticket_id, result_store)
-        ticket: TicketMeta = result_store.require_ticket(ticket_id)
-        return self._status_model(ticket, aggregate_version=result_store.get_aggregate_version(ticket_id))
+        with _log_if_slow("status", ticket_id):
+            if ConfigValue("development.celery_enabled", default=False).resolve():
+                return self._get_celery_status(ticket_id, result_store)
+            ticket: TicketMeta = result_store.require_ticket(ticket_id)
+            return self._status_model(ticket, aggregate_version=result_store.get_aggregate_version(ticket_id))
 
     def get_page_result(
         self,
@@ -262,9 +283,18 @@ class NGramsTicketService:
         sort_order: SortOrder,
     ) -> NGramsPage | NGramsTicketStatus:
         """Return a page of n-gram results, or a status model when the ticket is not yet ready."""
-        result_store.touch_ticket(ticket_id)
-        if ConfigValue("development.celery_enabled", default=False).resolve():
-            return self._get_celery_page_result(
+        with _log_if_slow("page", ticket_id):
+            result_store.touch_ticket(ticket_id)
+            if ConfigValue("development.celery_enabled", default=False).resolve():
+                return self._get_celery_page_result(
+                    ticket_id=ticket_id,
+                    result_store=result_store,
+                    page=page,
+                    page_size=page_size,
+                    sort_by=sort_by,
+                    sort_order=sort_order,
+                )
+            return self._get_page_result_local(
                 ticket_id=ticket_id,
                 result_store=result_store,
                 page=page,
@@ -272,14 +302,6 @@ class NGramsTicketService:
                 sort_by=sort_by,
                 sort_order=sort_order,
             )
-        return self._get_page_result_local(
-            ticket_id=ticket_id,
-            result_store=result_store,
-            page=page,
-            page_size=page_size,
-            sort_by=sort_by,
-            sort_order=sort_order,
-        )
 
     # ------------------------------------------------------------------
     # Private helpers
@@ -367,7 +389,8 @@ class NGramsTicketService:
         if page_size < 1 or page_size > result_store.max_page_size:
             raise ValueError(f"page_size must be between 1 and {result_store.max_page_size}")
 
-        data: pd.DataFrame = result_store.load_artifact(ticket_id)
+        # Arrow-backed strings keep reading, sizing and freeing multi-million-row results cheap.
+        data: pd.DataFrame = result_store.load_artifact(ticket_id, arrow_strings=True)
         total_hits: int = len(data.index)
         total_pages: int = math.ceil(total_hits / page_size) if total_hits else 0
 
@@ -432,7 +455,9 @@ class NGramsTicketService:
     def _rows_to_items(self, frame: pd.DataFrame) -> list[NGramsPageItem]:
         items: list[NGramsPageItem] = []
         for row in frame.itertuples(index=False):
-            docs_raw = getattr(row, "documents", "") or ""
+            docs_raw = getattr(row, "documents", "")
+            if docs_raw is None or docs_raw is pd.NA:
+                docs_raw = ""
             docs = [d for d in docs_raw.split(",") if d] if isinstance(docs_raw, str) else list(docs_raw)
             items.append(
                 NGramsPageItem(
