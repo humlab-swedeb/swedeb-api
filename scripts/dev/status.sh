@@ -32,7 +32,7 @@ else
   cmd_semantic="pnpm graphify:semantic"
   cmd_wiki="pnpm graphify:wiki"
   cmd_claude_rules="pnpm claude-rules"
-  promotion_order=(dev test staging main)
+  promotion_order=(dev staging main)
 fi
 
 if [[ -t 1 ]]; then
