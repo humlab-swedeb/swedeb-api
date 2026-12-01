@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run the Phase 1 deployment checks (V-15 in
-# docs/proposals/NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION_PHASE_1_TASK_PLAN.md)
+# docs/proposals/done/NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION_PHASE_1_TASK_PLAN.md)
 # against a deployed stack, using curl for the API and podman for the containers.
 #
 # Run it on the host as the service user, when no other tickets are running. It submits
