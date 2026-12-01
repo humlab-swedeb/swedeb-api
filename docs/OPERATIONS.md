@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Use this guide to build, deploy, verify, and roll back the Swedeb API. GitHub Actions publishes images to GHCR, but the checked-in Quadlets use a locally built image. Check the target host's installed units before choosing a deployment path.
+Use this guide to build, deploy, verify, and roll back the Swedeb API. For now, images are built on the deploy server with the standalone build, and the checked-in Quadlets use that local image. The GitHub Actions workflows that publish images to GHCR are disabled and will be re-enabled later; the GHCR sections below describe them for that time.
 
 ## Table of Contents
 
@@ -23,9 +23,9 @@ Use this guide to build, deploy, verify, and roll back the Swedeb API. GitHub Ac
 
 ## Environments
 
-| Environment | Branch | Role | Published GHCR tags |
+| Environment | Branch | Role | GHCR tags (when publishing is enabled) |
 |---|---|---|---|
-| Test | `test` | QA and integration validation | `<version>-test`, `test`, `test-latest` |
+| Test | `test` | Not in use: not part of the promotion order, and its workflow is not active | `<version>-test`, `test`, `test-latest` |
 | Staging | `staging` | Pre-production validation | `<version>-staging`, `staging` |
 | Production | `main` | Live service and versioned releases | `<version>`, `<major>`, `<major>.<minor>`, `latest`, `production` |
 
@@ -33,7 +33,7 @@ These are registry tags. The standalone build and checked-in Quadlets default to
 
 ## Branch Strategy
 
-Promote changes through `dev` → `test` → `staging` → `main`. `dev` is the integration branch and has no image build triggered by pushes. Publishing an image does not update a host.
+Promote changes through `dev` → `staging` → `main`, each with a pull request from one branch into the next. `dev` is the integration branch. Merging into `staging` or `main` builds nothing while the GHCR workflows are disabled; deploy by building on the host (see [Deployment Flow](#deployment-flow)) with `EXPECT_COMMIT` set to the head of the branch being built. Publishing an image does not update a host.
 
 ## Operational Assumptions and Invariants
 
@@ -67,9 +67,9 @@ Check that paths resolve **inside the container**, including the corpus director
 
 | Build path | What it produces |
 |---|---|
-| [Registry build script](../.github/scripts/build-and-push-image.sh) and [Dockerfile](../docker/Dockerfile) | `ghcr.io/humlab-swedeb/swedeb-api` images. The build installs a wheel from `docker/wheels/` on the CWB base image and downloads the frontend at **build time**. The script does not pass `FRONTEND_VERSION`, so the Dockerfile selects `frontend-staging.tar.gz` from the `frontend-staging` release for all three workflows. |
-| [Standalone Dockerfile](../docker/standalone/Dockerfile) and [`build-image`](../docker/standalone/build-image) | A local Podman image. The build compiles CWB, builds the backend wheel and frontend SPA from separately selected Git refs, and bundles them into the image. No prebuilt CWB image, backend wheel, or frontend release tarball is needed. |
-| [semantic-release](../.releaserc.yml) | A Git tag and GitHub release with notes and a Python wheel from `dist/`. |
+| [Registry build script](../.github/scripts/build-and-push-image.sh) and [Dockerfile](../docker/Dockerfile) | Not used while the GHCR workflows are disabled. `ghcr.io/humlab-swedeb/swedeb-api` images. The build installs a wheel from `docker/wheels/` on the CWB base image and downloads the frontend at **build time**. The script does not pass `FRONTEND_VERSION`, so the Dockerfile selects `frontend-staging.tar.gz` from the `frontend-staging` release for all three workflows. |
+| [Standalone Dockerfile](../docker/standalone/Dockerfile) and [`build-image`](../docker/standalone/build-image) | The current build path. A local Podman image. The build compiles CWB, builds the backend wheel and frontend SPA from separately selected Git refs, and bundles them into the image. No prebuilt CWB image, backend wheel, or frontend release tarball is needed. |
+| [semantic-release](../.releaserc.yml) | A Git tag and GitHub release with notes and a Python wheel from `dist/`. Runs only in the release workflow, which is disabled for now. |
 
 Both images bundle the frontend under `/app/public`. The `.frontend_version` marker records `FRONTEND_VERSION` for the registry build and the frontend branch or tag for the standalone build; it is not a commit SHA.
 
@@ -81,9 +81,10 @@ Run these steps as the service user, from the host directory containing the [sta
 
 1. Provide build settings in `../configuration/secrets/.env` or, if that file is absent, `.env` next to `build-image` (see [`.env.example`](../docker/standalone/.env.example)). The script requires one of these files. `BACKEND_TAG` and `FRONTEND_TAG` default to `staging` and can be set independently. Nonempty environment or Make command-line settings take precedence. Use `make deploy-info` to preview both Git commits. Record both commits from the build output; `EXPECT_COMMIT` checks only the backend.
 2. To update the units, run `make fetch-quadlet`, review the files under `~/configuration/quadlets`, and preserve host-specific values. Commit changes there if the host uses a config repository, then run `make quadlet-install`. This copies the files into `~/.config/containers/systemd` and reloads the user manager without restarting services. `SOURCE_REF` (default `staging`) selects the source for `make fetch` and the Quadlet fetch and diff; it does not select the build refs.
-3. Keep `DEPLOY_IMAGE` and `DEPLOY_TAG` aligned with `Image=` in the API and worker units. For an existing deployment with a known-good image still at that tag, set `BACKEND_SHA` to the approved backend commit and run:
+3. Keep `DEPLOY_IMAGE` and `DEPLOY_TAG` aligned with `Image=` in the API and worker units. For an existing deployment with a known-good image still at that tag, set `BACKEND_SHA` to the approved backend commit (the head of `BACKEND_TAG`, normally `staging`), download the current build and deploy tooling, and deploy:
 
    ```bash
+   make fetch
    make deploy EXPECT_COMMIT="${BACKEND_SHA:?set BACKEND_SHA to the approved backend commit}"
    ```
 
@@ -92,17 +93,19 @@ Run these steps as the service user, from the host directory containing the [sta
 
 ### GHCR image on an existing registry-backed host
 
+Not available while the GHCR workflows are disabled; no new registry images are published.
+
 [`manage-target`](../manage-target) supports `staging` and `production`, not `test`. Use `./manage-target staging deploy` for the `staging` tag or `./manage-target production deploy --image-tag <version>` with a pinned production tag. The helper pulls from GHCR and reinstalls the existing deployment through the host's `manage-quadlet`; it does not edit `Image=` or ship config and unit files. Select the matching tag in the host units first. Pulling from GHCR will not update the local image used by the checked-in Quadlets.
 
 The remote helpers read `~/.vault/.swedeb-<environment>.env` (mode `0600`). Use [`push-files`](../push-files) to stage reviewed config or unit files separately; its destination is relative to `/srv/<deploy-service-user>`. Check the mounts and paths before activating a new config.
 
 ## CI Pipeline Stages
 
-The [test](../.github/workflows/test.yml) and [staging](../.github/workflows/staging.yml) workflows check out the selected ref, set up Python 3.13 and `uv`, and build and push the environment tags. A supplied `version` changes the tag label, not the source checkout. Neither workflow runs the application test suite or restarts services on a target host.
+The image workflows are currently off: [staging](../.github/workflows/staging.yml) and [release](../.github/workflows/release.yml) are disabled in GitHub and will be re-enabled when GHCR publishing resumes, and GitHub has no workflow registered for [test](../.github/workflows/test.yml). The active workflows are the AI instruction check and Copilot code review. When enabled, the test and staging workflows check out the selected ref, set up Python 3.13 and `uv`, and build and push the environment tags. A supplied `version` changes the tag label, not the source checkout. Neither workflow runs the application test suite or restarts services on a target host.
 
 ## CD Trigger and Release Process
 
-Pushes to `test`, `staging`, and `main` trigger their respective workflows; all three can also be dispatched manually. On `main`, the [release workflow](../.github/workflows/release.yml) checks out full history, installs the Node and Python tooling, and runs semantic-release. It uses Conventional Commits to determine the next version, [prepares the wheel](../.github/scripts/prepare-release-assets.sh), and publishes the release.
+When the workflows are enabled, pushes to `staging` and `main` trigger their respective workflows, which can also be dispatched manually. While they are disabled, merging into `main` publishes no release, tag, or image. On `main`, the [release workflow](../.github/workflows/release.yml) checks out full history, installs the Node and Python tooling, and runs semantic-release. It uses Conventional Commits to determine the next version, [prepares the wheel](../.github/scripts/prepare-release-assets.sh), and publishes the release.
 
 The production image step requires `new_release_published == 'true'` and reads `new_release_version` from the semantic-release step. The workflow invokes `npx semantic-release` but does not explicitly set those outputs. Check that the image step ran and that the versioned tag exists in GHCR before starting a registry-backed rollout; a GitHub release alone is not proof of an image push.
 
