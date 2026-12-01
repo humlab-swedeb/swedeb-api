@@ -17,14 +17,20 @@ _FINAL_FRAME = pd.DataFrame({"ngram": ["a b"], "window_count": [4], "documents":
 
 
 def _run_ticket(
-    *, interval: float, shard_times: list[float], execute_kwargs: dict[str, Any] | None = None
+    *,
+    interval: float,
+    shard_times: list[float],
+    execute_kwargs: dict[str, Any] | None = None,
+    get_aggregate: MagicMock | None = None,
 ) -> MagicMock:
     """Run execute_ticket with one fake shard callback per entry in *shard_times*.
 
     Each entry is the clock value when that shard completes. Returns the mocked result store.
     When *execute_kwargs* is given, it receives the keyword arguments passed to
-    ``execute_ngrams_multiprocess``.
+    ``execute_ngrams_multiprocess``. *get_aggregate* is the function passed to the callback;
+    by default it returns ``_SHARD_FRAME``.
     """
+    read_aggregate = get_aggregate if get_aggregate is not None else MagicMock(return_value=_SHARD_FRAME)
     clock: list[float] = [0.0]
 
     def fake_execute(*_args: Any, on_shards_total, on_shard_complete, **kwargs: Any) -> pd.DataFrame:
@@ -33,7 +39,7 @@ def _run_ticket(
         on_shards_total(len(shard_times))
         for shard_index, now in enumerate(shard_times):
             clock[0] = now
-            on_shard_complete(shard_index, _SHARD_FRAME)
+            on_shard_complete(shard_index, read_aggregate)
         return _FINAL_FRAME.copy()
 
     overrides = {"development.celery_enabled": True, "ngrams.partial_write_interval_seconds": interval}
@@ -78,6 +84,16 @@ def test_partial_writes_within_the_interval_are_skipped():
     result_store = _run_ticket(interval=5, shard_times=[0.0, 1.0, 2.0, 6.0, 7.0, 12.0])
 
     assert _written_shard_counts(result_store) == [1, 4, 6]
+
+
+def test_aggregate_is_read_only_for_partial_writes():
+    get_aggregate = MagicMock(return_value=_SHARD_FRAME)
+
+    result_store = _run_ticket(interval=5, shard_times=[0.0, 1.0, 2.0, 6.0, 7.0, 12.0], get_aggregate=get_aggregate)
+
+    assert _written_shard_counts(result_store) == [1, 4, 6]
+    assert get_aggregate.call_count == 3
+    assert all(c.kwargs["df"] is _SHARD_FRAME for c in result_store.store_ngrams_aggregate.call_args_list)
 
 
 @pytest.mark.parametrize("interval", [0, 5, 3600])
