@@ -265,6 +265,23 @@ profile-word-trends-pyinstrument:
 			tests/profiling/profile_word_trends.py \
 			--word $(WORD) --start-year $(START_YEAR) --end-year $(END_YEAR)
 
+# Profile compile_n_grams against the earlier pandas implementation; CQP setup is excluded.
+NGRAM_WIDTH  ?= 2
+NGRAM_MODE   ?= sliding
+NGRAM_TARGET ?= word
+NGRAM_CONFIG ?= config/config.yml
+
+profile-ngrams-pyinstrument:
+	@echo "Comparing n-gram implementations for 'information' (width=$(NGRAM_WIDTH), mode=$(NGRAM_MODE))..."
+	@mkdir -p tests/output
+	@PYTHONPATH=. uv run python tests/profiling/profile_n_grams.py \
+		--config $(NGRAM_CONFIG) \
+		--query '"information"' \
+		--width $(NGRAM_WIDTH) \
+		--mode $(NGRAM_MODE) \
+		--target $(NGRAM_TARGET) \
+		--output tests/output/$(TIMESTAMP_IN_ISO_FORMAT)_profile_n_grams.html
+
 # Benchmark different storage formats for DTM sparse matrices
 # Tests NPZ, memory-mapped NPZ, HDF5, and Feather formats
 benchmark-storage-formats:
