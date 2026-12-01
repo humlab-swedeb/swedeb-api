@@ -1,4 +1,5 @@
 import io
+import random
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
@@ -82,23 +83,6 @@ def test_to_n_grams_edge_cases():
     assert list(ng.to_n_grams("a b c", 3)) == ["a b c"]
 
 
-def test_to_ngrams_dataframe_keeps_source_segments():
-    """Test row expansion keeps the source DataFrame index for each n-gram."""
-    windows = pd.DataFrame(
-        {
-            'window': ['alpha beta gamma', 'delta epsilon'],
-        },
-        index=[10, 20],
-    )
-
-    result = ng.to_ngrams_dataframe(windows, n=2)
-
-    assert result.to_dict('list') == {
-        'segment': [10, 10, 20],
-        'ngram': ['alpha beta', 'beta gamma', 'delta epsilon'],
-    }
-
-
 def test_compile_n_grams_empty_input():
     """Test compile_n_grams with empty DataFrame."""
     empty_df = pd.DataFrame(columns=['window', 'count', 'documents'])
@@ -123,6 +107,96 @@ def test_compile_n_grams_with_threshold():
     assert 'e b' in n_grams.index
     assert n_grams.loc['f e', 'window_count'] == 6
     assert n_grams.loc['e b', 'window_count'] == 5
+
+
+def _reference_compile_sliding_n_grams(windows: pd.DataFrame, n: int, threshold: int | None) -> pd.DataFrame:
+    """The earlier pandas merge/groupby implementation, kept as a parity oracle."""
+    rows = [(index, ngram) for index, text in windows["window"].items() for ngram in ng.to_n_grams(text, n)]
+    n_grams = (
+        pd.DataFrame(rows, columns=["segment", "ngram"])
+        .merge(windows[["count", "documents"]], left_on="segment", right_index=True)
+        .groupby("ngram")
+        .agg(window_count=("count", "sum"), documents=("documents", ",".join))
+    )
+    n_grams["documents"] = n_grams.documents.map(lambda x: ",".join(sorted(set(x.split(",")))))
+    if threshold:
+        n_grams = n_grams[n_grams.window_count >= threshold]
+    return n_grams
+
+
+def _random_windows(seed: int, n_rows: int = 300) -> pd.DataFrame:
+    """Grouped windows with mixed widths, shared tokens and overlapping document sets."""
+    rng = random.Random(seed)
+    vocabulary = ["och", "att", "information", "är", "Riksdagen", "skola", "år", "ö", "a", "b"]
+    documents = [f"i-{index:03d}-{rng.randint(0, 9)}" for index in range(40)]
+    windows = {
+        " ".join(rng.choice(vocabulary) for _ in range(rng.randint(1, 7))): (
+            rng.randint(1, 20),
+            ",".join(sorted(set(rng.sample(documents, rng.randint(1, 5))))),
+        )
+        for _ in range(n_rows)
+    }
+    return pd.DataFrame(
+        [(window, count, docs) for window, (count, docs) in windows.items()],
+        columns=["window", "count", "documents"],
+    )
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+@pytest.mark.parametrize("n", [1, 2, 3, 5])
+@pytest.mark.parametrize("threshold", [None, 0, 1, 25])
+def test_compile_n_grams_sliding_matches_reference_implementation(seed, n, threshold):
+    windows = _random_windows(seed)
+
+    result = ng.compile_n_grams(windows, n=n, threshold=threshold, mode="sliding")
+
+    pd.testing.assert_frame_equal(result, _reference_compile_sliding_n_grams(windows, n, threshold))
+
+
+def test_compile_n_grams_sliding_merges_counts_and_sorts_unique_documents():
+    windows = pd.DataFrame(
+        {
+            "window": ["x y z", "y z w", "x y"],
+            "count": [2, 3, 4],
+            "documents": ["C,A", "B,A", "C"],
+        },
+        index=[7, 3, 11],
+    )
+
+    result = ng.compile_n_grams(windows, n=2, mode="sliding")
+
+    assert result.index.name == "ngram"
+    assert result.reset_index().to_dict("list") == {
+        "ngram": ["x y", "y z", "z w"],
+        "window_count": [6, 5, 3],
+        "documents": ["A,C", "A,B,C", "A,B"],
+    }
+    assert result["window_count"].dtype == "int64"
+
+
+def test_compile_n_grams_sliding_skips_windows_shorter_than_width():
+    windows = pd.DataFrame({"window": ["a b c", "a"], "count": [1, 5], "documents": ["A", "B"]})
+
+    result = ng.compile_n_grams(windows, n=3, mode="sliding")
+
+    assert result.reset_index().to_dict("list") == {"ngram": ["a b c"], "window_count": [1], "documents": ["A"]}
+
+
+def test_compile_n_grams_sliding_returns_empty_frame_when_no_window_is_wide_enough():
+    windows = pd.DataFrame({"window": ["a b"], "count": [1], "documents": ["A"]})
+
+    result = ng.compile_n_grams(windows, n=3, mode="sliding")
+
+    assert result.index.name == "ngram"
+    assert list(result.columns) == ["window_count", "documents"]
+    assert result.empty
+
+
+def test_compile_n_grams_sliding_rejects_non_positive_width():
+    windows = pd.DataFrame({"window": ["a b"], "count": [1], "documents": ["A"]})
+
+    with pytest.raises(ValueError, match="n must be at least 1"):
+        ng.compile_n_grams(windows, n=0, mode="sliding")
 
 
 @pytest.mark.parametrize(

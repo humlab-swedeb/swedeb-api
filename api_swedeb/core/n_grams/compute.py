@@ -1,3 +1,4 @@
+from collections import defaultdict
 from typing import Any, Iterable, Literal
 
 import pandas as pd
@@ -14,38 +15,54 @@ def to_n_grams(phrase: str, n: int) -> Iterable[str]:
     return (' '.join(words[i : i + n]) for i in range(len(words) - n + 1))
 
 
-def to_ngrams_dataframe(df: pd.DataFrame, n: int, key: str = 'window') -> pd.DataFrame:
-    """Create a DataFrame with n-grams and their original row indices using comprehension."""
-    rows = [{'segment': index, 'ngram': ngram} for index, row in df.iterrows() for ngram in to_n_grams(row[key], n)]
-    return pd.DataFrame(rows)
+def _aggregate_sliding_n_grams(windows: pd.DataFrame, n: int) -> pd.DataFrame:
+    """Sum window counts and merge document IDs for every n-gram in the sliding windows.
+
+    Each n-gram keeps references to the document strings of its windows; they are split,
+    deduplicated and sorted once at the end. This uses less memory than one set per n-gram.
+    """
+    counts: defaultdict[str, int] = defaultdict(int)
+    documents: defaultdict[str, list[str]] = defaultdict(list)
+
+    for text, count, document_text in windows[['window', 'count', 'documents']].itertuples(index=False, name=None):
+        for ngram in to_n_grams(text, n):
+            counts[ngram] += count
+            documents[ngram].append(document_text)
+
+    # Release the aggregation dictionaries while building the columns to keep peak memory down.
+    ngrams: list[str] = sorted(counts)
+    window_counts: list[int] = [counts[ngram] for ngram in ngrams]
+    del counts
+    merged_documents: list[str] = [','.join(sorted(set(','.join(documents.pop(ngram)).split(',')))) for ngram in ngrams]
+    del documents
+
+    return pd.DataFrame(
+        {'window_count': window_counts, 'documents': merged_documents}, index=pd.Index(ngrams, name='ngram')
+    )
 
 
 def compile_n_grams(
     windows: pd.DataFrame, *, n: int = 2, threshold: int | None = None, mode: Literal['sliding', 'locked'] = 'sliding'
 ) -> pd.DataFrame:
-    """_summary_
+    """Compile n-grams with their summed window counts and source documents.
 
     Args:
-        windows (Iterable[str]): Iterable of windows of texts, each segment has of 2 * n + 1 words.
-        n (int, optional): Size of window. Defaults to 2. Ignored i mode is 'locked'.
-        mode (str, optional): Compute mode, sliding windows or locked. Defaults to 'sliding'.
+        windows (pd.DataFrame): Grouped windows with `window`, `count` and comma-separated `documents` columns.
+        n (int, optional): Size of n-grams. Defaults to 2. Ignored if mode is 'locked'.
+        threshold (int, optional): Minimum window count to keep an n-gram. Defaults to None.
+        mode (str, optional): 'sliding' splits each window into n-grams; 'locked' uses each window as one n-gram.
 
     Returns:
-        pd.DataFrame: DataFrame with n-grams, their counts and documents.
+        pd.DataFrame: n-grams (index) with `window_count` and sorted, unique `documents`.
     """
 
     if len(windows) == 0:
         return pd.DataFrame(columns=['ngram', 'window_count', 'documents']).set_index('ngram')
 
     if mode == 'sliding':
-        n_grams: pd.DataFrame = (
-            to_ngrams_dataframe(windows, n=n, key="window")
-            .merge(windows[['count', 'documents']], left_on="segment", right_index=True)
-            .groupby('ngram')
-            .agg(window_count=('count', 'sum'), documents=('documents', ','.join))
-        )
-        n_grams['documents'] = n_grams.documents.map(lambda x: ','.join(sorted(set(x.split(',')))))  # type: ignore
-        # n_grams['documents'] = n_grams.documents.str.split(',').apply(set).apply(sorted).apply(','.join)
+        if n < 1:
+            raise ValueError("n must be at least 1")
+        n_grams: pd.DataFrame = _aggregate_sliding_n_grams(windows, n)
     else:
         n_grams = windows.rename(columns={'window': 'ngram', 'count': 'window_count'}).set_index('ngram', drop=True)
 
@@ -53,24 +70,6 @@ def compile_n_grams(
         n_grams = n_grams[n_grams.window_count >= threshold]
 
     return n_grams
-
-
-# def compute_n_grams2(windows: pd.DataFrame, *, n: int = 2, threshold: int = None) -> pd.DataFrame:
-#     n_grams: Iterable[tuple[int, str]] = (
-#         (index, ngram) for index, row in windows.iterrows() for ngram in to_n_grams(row['window'], n)
-#     )
-
-#     p1: pd.DataFrame = n_grams.merge(windows[['count', 'documents']], left_on="segment", right_index=True)
-
-#     p2: pd.DataFrame = p1.groupby('ngram').agg(window_count=('count', sum), documents=('documents', ','.join))
-
-#     p2['documents'] = p2.documents.str.split(',').apply(set).apply(','.join)
-
-#     if threshold:
-#         p2 = p2[p2.window_count >= threshold]
-
-#     return p2
-# dummy
 
 
 def query_keyword_windows(
