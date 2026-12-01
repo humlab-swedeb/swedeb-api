@@ -1,3 +1,7 @@
+# Disabled in GitHub (Actions > Deploy to Staging is disabled manually): a push to staging does not
+# run this workflow. Images are built on the deploy server instead, with `make fetch` and then
+# `make deploy EXPECT_COMMIT=<sha>` (docker/standalone/Makefile). Re-enable the workflow in GitHub
+# before relying on the triggers below.
 name: Deploy to Staging
 
 on:
