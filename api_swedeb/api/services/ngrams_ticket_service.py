@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import Any
@@ -143,8 +144,6 @@ class NGramsTicketService:
             use_multiprocess: bool = bool(ConfigValue("development.celery_enabled", default=False).resolve())
             is_multiprocess: list[bool] = [False]
 
-            # Running aggregate updated by on_shard_complete with the pre-merged result from the orchestrator
-            running_aggregate: list[pd.DataFrame] = [pd.DataFrame(columns=["ngram", "window_count", "documents"])]
             # Local completion counter: incremented per callback so ordering of shard_index
             # from imap_unordered does not affect the count.
             local_shards_complete: list[int] = [0]
@@ -163,9 +162,8 @@ class NGramsTicketService:
                     result_store.ticket_state_store.set_shards_total(ticket_id, n)
 
             def on_shard_complete(
-                shard_index: int, updated_aggregate: pd.DataFrame  # pylint: disable=unused-argument
+                shard_index: int, get_aggregate: Callable[[], pd.DataFrame]  # pylint: disable=unused-argument
             ) -> None:
-                running_aggregate[0] = updated_aggregate
                 local_shards_complete[0] += 1
                 shards_complete = (
                     result_store.ticket_state_store.increment_shards_complete(ticket_id)
@@ -178,9 +176,11 @@ class NGramsTicketService:
                     and time.monotonic() - last_partial_write[0] < partial_write_interval
                 ):
                     return
+                # Read the aggregate only when it is written: building it merges the shards
+                # finished since the last write into the full aggregate.
                 result_store.store_ngrams_aggregate(
                     ticket_id,
-                    df=running_aggregate[0],
+                    df=get_aggregate(),
                     shards_complete=shards_complete,
                     shards_total=shards_total,
                 )
