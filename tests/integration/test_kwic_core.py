@@ -314,6 +314,36 @@ def test_create_year_chunks(min_year, max_year, num_chunks, expected_count):
         assert chunks[i][1] + 1 == chunks[i + 1][0]
 
 
+@pytest.mark.parametrize(
+    "min_year,max_year,num_chunks",
+    [
+        (1867, 2022, 32),  # n-gram shards in production: 156 years, remainder 28
+        (1867, 2022, 24),  # KWIC shards in production: remainder 12
+        (1867, 2026, 32),  # divides evenly
+        (1900, 1910, 4),
+        (2000, 2005, 10),  # more chunks than years
+    ],
+)
+def test_create_year_chunks_spreads_remainder_evenly(min_year, max_year, num_chunks):
+    """The leftover years are spread over the chunks instead of going to the last one."""
+    chunks = create_year_chunks(min_year, max_year, num_chunks)
+    sizes = [end - start + 1 for start, end in chunks]
+
+    assert len(chunks) == min(num_chunks, max_year - min_year + 1)
+    assert sum(sizes) == max_year - min_year + 1
+    assert max(sizes) - min(sizes) <= 1
+    assert chunks[0][0] == min_year and chunks[-1][1] == max_year
+    assert all(chunks[i][1] + 1 == chunks[i + 1][0] for i in range(len(chunks) - 1))
+
+
+def test_create_year_chunks_production_ngram_range():
+    chunks = create_year_chunks(1867, 2022, 32)
+
+    sizes = [end - start + 1 for start, end in chunks]
+    assert sizes.count(5) == 28 and sizes.count(4) == 4
+    assert chunks[-1] != (1991, 2022)
+
+
 def test_create_year_chunks_detailed():
     """Test create_year_chunks produces correct ranges."""
     chunks = create_year_chunks(1900, 1919, 4)
