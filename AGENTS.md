@@ -48,9 +48,9 @@ FastAPI backend for Swedish parliamentary debates (1867–present, SWERIK projec
 
 ## Git Workflow and Releases
 
-- Feature branches merge into `dev` through pull requests. Promotions run in order `dev` → `test` → `staging` → `main`; only `test`, `staging` and `main` trigger image builds.
-- Commits use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`); add a `BREAKING CHANGE:` footer when needed, because semantic-release derives the version from it.
-- Build images only through `.github/scripts/build-and-push-image.sh`. The image downloads frontend assets at build time (`docker/Dockerfile`).
+- Feature branches merge into `dev` through pull requests. Promotions run in order `dev` → `staging` → `main`, each as a pull request from one branch into the next (for example `dev` into `staging`). The `test` branch is not part of the promotion order.
+- Commits use Conventional Commits (`feat:`, `fix:`, `docs:`, `chore:`); add a `BREAKING CHANGE:` footer when needed, because semantic-release derives the version from it. semantic-release runs in `release.yml`, which is disabled for now, so no versions or releases are published until it is re-enabled.
+- For now, images are built on the deploy server, not by GitHub Actions: the GHCR image workflows (`staging.yml`, `release.yml`) are disabled in GitHub, so pushing to `staging` or `main` builds nothing. GHCR publishing will be re-enabled later; until then, do not treat `.github/scripts/build-and-push-image.sh` or the workflow triggers as the deployment path. On the server, `make fetch` downloads the build and deploy tooling, then `make deploy EXPECT_COMMIT=<sha>` builds the image with `docker/standalone/build-image` and rolls it out. `<sha>` is the head of the backend branch being built (`BACKEND_TAG`, default `staging`); the build stops when that branch's commit does not start with it. See `docker/standalone/Makefile`.
 - Before creating an issue or preparing a commit, read `.github/instructions/github-workflow.instructions.md`.
 
 ## Scoped Instructions

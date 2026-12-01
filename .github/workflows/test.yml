@@ -1,3 +1,5 @@
+# Not active: GitHub has no workflow registered for this file, and the test branch is not part of
+# the promotion order (dev -> staging -> main).
 name: Deploy to Test
 
 on:

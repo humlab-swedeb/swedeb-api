@@ -77,7 +77,10 @@ def extract_year_range(
 
 
 def create_year_chunks(min_year: int, max_year: int, num_chunks: int) -> list[tuple[int, int]]:
-    """Divide year range into roughly equal chunks.
+    """Divide a year range into contiguous chunks whose lengths differ by at most one year.
+
+    The years left over by an uneven division go one each to the earliest chunks, which hold the
+    least text, instead of all going to the last chunk. There are never more chunks than years.
 
     Args:
         min_year: Minimum year
@@ -87,26 +90,19 @@ def create_year_chunks(min_year: int, max_year: int, num_chunks: int) -> list[tu
     Returns:
         List of (start_year, end_year) tuples
     """
-    if num_chunks <= 1:
+    total_years: int = max_year - min_year + 1
+    if num_chunks <= 1 or total_years <= 1:
         return [(min_year, max_year)]
 
-    total_years: int = max_year - min_year + 1
-    years_per_chunk: int = max(1, total_years // num_chunks)
+    num_chunks = min(num_chunks, total_years)
+    years_per_chunk, extra_years = divmod(total_years, num_chunks)
 
     chunks: list[tuple[int, int]] = []
     current_year: int = min_year
-
     for i in range(num_chunks):
-        if i == num_chunks - 1:
-            # Last chunk gets all remaining years
-            chunks.append((current_year, max_year))
-        else:
-            end_year: int = min(current_year + years_per_chunk - 1, max_year)
-            chunks.append((current_year, end_year))
-            current_year = end_year + 1
-
-        if current_year > max_year:
-            break
+        end_year: int = current_year + years_per_chunk - 1 + (1 if i < extra_years else 0)
+        chunks.append((current_year, end_year))
+        current_year = end_year + 1
 
     return chunks
 
