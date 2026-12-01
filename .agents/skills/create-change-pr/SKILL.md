@@ -1,6 +1,6 @@
 ---
 name: create-change-pr
-description: Commit uncommitted Swedeb API work to a new branch and open a pull request into dev, using scripts/create_change_pr.py. Use when the user asks to publish local work through review. Do not use for promotion pull requests (dev into test, test into staging, staging into main) or for reviewing pull requests.
+description: Commit uncommitted Swedeb API work to a new branch and open a pull request into dev, using scripts/create_change_pr.py. Use when the user asks to publish local work through review. Do not use for promotion pull requests (dev into staging, staging into main) or for reviewing pull requests.
 ---
 
 # Create a Change Pull Request
