@@ -79,3 +79,33 @@ def test_returns_finalized_aggregate_of_all_shards():
         "documents": ["i-1,i-2", "i-3"],
     }
     assert [c.args[0] for c in on_shard_complete.call_args_list] == [1, 0]
+
+
+def test_callback_reads_the_aggregate_of_all_completed_shards():
+    seen: list[dict[str, list[Any]]] = []
+
+    def on_shard_complete(_shard_index: int, get_aggregate) -> None:
+        seen.append(get_aggregate().to_dict(orient="list"))
+
+    _run({}, num_processes=2, num_shards=2, on_shard_complete=on_shard_complete)
+
+    assert seen == [
+        {"ngram": ["a b", "c d"], "window_count": [2, 1], "documents": ["i-2", "i-3"]},
+        {"ngram": ["a b", "c d"], "window_count": [5, 1], "documents": ["i-2,i-1", "i-3"]},
+    ]
+
+
+def test_aggregate_is_not_built_for_shards_whose_callback_does_not_read_it():
+    merged_into_aggregate: list[int] = []
+    original_merge = module._merge_ngrams_aggregate
+
+    def spy(current: pd.DataFrame, new_shard: pd.DataFrame) -> pd.DataFrame:
+        merged_into_aggregate.append(len(current))
+        return original_merge(current, new_shard)
+
+    with patch.object(module, "_merge_ngrams_aggregate", side_effect=spy):
+        result, _ = _run({}, num_processes=2, num_shards=2, on_shard_complete=MagicMock())
+
+    # The two shards are combined with each other, then merged once into the empty aggregate.
+    assert merged_into_aggregate == [2, 0]
+    assert result["window_count"].tolist() == [5, 1]

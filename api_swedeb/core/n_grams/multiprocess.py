@@ -5,8 +5,9 @@ difference: because n-gram shards for the same *ngram* string must be
 *merged* (window_count summed, documents unioned) rather than simply
 concatenated, this module does *not* return independent shard files.
 Instead each worker returns its per-shard aggregate and the orchestrator
-(and the ``on_shard_complete`` callback) maintains a *running aggregate*
-that the ticket service writes atomically as ``current_aggregate.feather``.
+maintains a *running aggregate*. The ``on_shard_complete`` callback receives a
+function that returns it; the ticket service calls that function only when it
+writes ``current_aggregate.feather``.
 """
 
 from __future__ import annotations
@@ -93,6 +94,38 @@ def _merge_ngrams_aggregate(current: pd.DataFrame, new_shard: pd.DataFrame) -> p
     if not merged.index.is_monotonic_increasing:
         merged = merged.sort_index()
     return merged
+
+
+class _RunningAggregate:
+    """Running aggregate that merges finished shards into the full aggregate only when it is read.
+
+    Each merge into the full aggregate costs time in proportion to its size, almost regardless
+    of how small the new shard is. Finished shards are therefore first combined with each other
+    in a small pending frame, and that frame is merged into the full aggregate when ``flat`` or
+    ``finalize`` is called. Pending shards stay in memory only until the next read.
+    """
+
+    def __init__(self) -> None:
+        self._aggregate: pd.DataFrame = _empty_aggregate()
+        self._pending: pd.DataFrame | None = None
+
+    def add(self, shard: pd.DataFrame) -> None:
+        """Add a finished shard, indexed by ``ngram`` (see ``_index_shard``)."""
+        self._pending = shard if self._pending is None else _merge_ngrams_aggregate(self._pending, shard)
+
+    def _consolidate(self) -> pd.DataFrame:
+        if self._pending is not None:
+            self._aggregate = _merge_ngrams_aggregate(self._aggregate, self._pending)
+            self._pending = None
+        return self._aggregate
+
+    def flat(self) -> pd.DataFrame:
+        """Return the aggregate of all shards added so far as a flat ``[ngram, window_count, documents]`` frame."""
+        return self._consolidate().reset_index()[AGGREGATE_COLUMNS]
+
+    def finalize(self) -> pd.DataFrame:
+        """Return the final result of all shards added so far (see ``_finalize_ngrams_aggregate``)."""
+        return _finalize_ngrams_aggregate(self._consolidate())
 
 
 def _finalize_ngrams_aggregate(aggregate: pd.DataFrame) -> pd.DataFrame:
@@ -188,13 +221,14 @@ def execute_ngrams_multiprocess(
     num_processes: int | None,
     num_shards: int | None = None,
     on_shards_total: Callable[[int], None] | None = None,
-    on_shard_complete: Callable[[int, pd.DataFrame], None] | None = None,
+    on_shard_complete: Callable[[int, Callable[[], pd.DataFrame]], None] | None = None,
 ) -> pd.DataFrame:
     """Execute an n-gram query using multiprocessing with year-based partitioning.
 
-    Each shard covers a disjoint year range.  Shard results are merged into a
+    Each shard covers a disjoint year range.  Shard results are added to a
     running aggregate (summed counts, unioned documents) as they arrive from
-    ``run_shards``, in completion order.  The run fails with ``ShardTimeoutError``
+    ``run_shards``, in completion order.  They are merged into the full aggregate
+    only when the callback reads it and at the end (see ``_RunningAggregate``).  The run fails with ``ShardTimeoutError``
     when no shard finishes within ``ngrams.stall_timeout_seconds`` or the shards run
     past ``ngrams.max_runtime_seconds``, and with ``BrokenProcessPool`` when a child dies.
 
@@ -211,7 +245,10 @@ def execute_ngrams_multiprocess(
                          count before the pool starts (used by the ticket
                          service to initialise shard tracking).
         on_shard_complete: Optional callback invoked per completed shard with
-                           ``(shard_index, aggregate_df)`` in completion order.
+                           ``(shard_index, get_aggregate)`` in completion order.
+                           ``get_aggregate()`` returns the flat aggregate of all
+                           shards completed so far; call it only when the
+                           aggregate is needed, since building it is the costly part.
 
     Returns:
         Fully merged aggregate DataFrame with columns
@@ -240,7 +277,7 @@ def execute_ngrams_multiprocess(
     stall_timeout_s: float = ConfigValue("ngrams.stall_timeout_seconds", default=600).resolve()
     max_runtime_s: float = ConfigValue("ngrams.max_runtime_seconds", default=3300).resolve()
 
-    aggregate: pd.DataFrame = _empty_aggregate()
+    aggregate = _RunningAggregate()
 
     logger.info(
         f"n-gram shards starting: {len(worker_args)} shards, {num_processes} processes, years {min_year}-{max_year}"
@@ -258,10 +295,10 @@ def execute_ngrams_multiprocess(
             )
         ) as shard_results:
             for shard_index, shard_df in shard_results:
-                aggregate = _merge_ngrams_aggregate(aggregate, _index_shard(shard_df))
+                aggregate.add(_index_shard(shard_df))
                 shards_done += 1
                 if on_shard_complete is not None:
-                    on_shard_complete(shard_index, aggregate.reset_index()[AGGREGATE_COLUMNS])
+                    on_shard_complete(shard_index, aggregate.flat)
     except Exception:
         logger.warning(
             f"n-gram shards failed after {time.monotonic() - started:.1f} s: {shards_done} of {len(worker_args)} done"
@@ -269,4 +306,4 @@ def execute_ngrams_multiprocess(
         raise
     logger.info(f"n-gram shards finished in {time.monotonic() - started:.1f} s: {shards_done} shards")
 
-    return _finalize_ngrams_aggregate(aggregate)
+    return aggregate.finalize()
