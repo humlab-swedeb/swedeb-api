@@ -1,100 +1,91 @@
-Replace `swedeb_staging` with the deploy environment you want are working with.
+# Swedeb API Operator FAQ
+
+Use this FAQ for common tasks on a deployed Swedeb API host and to check which corpus files it reads. See the [Operations Guide](./OPERATIONS.md) for deployment, verification, and rollback.
 
 ## How do I enter Quadlet shell?
 
+Run rootless Podman and `systemctl --user` commands from a login session for the deployment's service account, not as root. The examples use the default staging account, `swedeb_staging`.
+
+If the host provides `manage-quadlet`, run this from an administrator shell on that host:
+
 ```bash
-user@pdf-server:~# sudo su -
-root@pdf-server:/srv/swedeb_staging# cd /srv/swedeb_staging
-root@pdf-server:/srv/swedeb_staging# manage-quadlet shell
+cd /srv/swedeb_staging
+manage-quadlet shell
 ```
 
-## Update Quadlet configuration
+## How do I update the Quadlet configuration?
 
-The Swedeb Quadlet container files are version controlled in the backend's `docker/quadlets` folder. Make changes locally, then push the selected files into the target environment with `push-files`.
+The source files are in [`docker/quadlets/`](../docker/quadlets/). On a standalone host, work as the service user in the deployment build directory. Run `make fetch-quadlet`, review the files under `~/configuration/quadlets`, and keep any host-specific settings, especially image tags, mounts, and ports. Then run `make quadlet-install`. It copies the files to `~/.config/containers/systemd` and reloads the user manager without restarting containers.
+
+To stage selected files from a checkout instead, use [`push-files`](../push-files). For example, to stage a reviewed N-gram worker unit:
 
 ```bash
 ./push-files staging \
-  docker/quadlets/redis.container configuration/quadlets/redis.container \
-  docker/quadlets/celery-worker.container configuration/quadlets/celery-worker.container \
-  docker/quadlets/multiprocessing-worker.container configuration/quadlets/multiprocessing-worker.container
-
-./manage-target staging manage-quadlet install
+  docker/quadlets/ngrams-worker.container configuration/quadlets/ngrams-worker.container
 ```
 
-The destination path is relative to `/srv/swedeb_staging`; absolute paths and `..` path components are rejected.
+The destination is relative to `/srv/<deploy-service-user>`. The script rejects absolute paths and `..` path components. Staging a file does not install it. Use `make quadlet-install` on a standalone host or the host's `manage-quadlet install` on a deployment managed by that helper.
 
-Or manual emergency edit:
-```bash
-swedeb_staging@pdf-server:~$ vi configuration/quadlets/swedeb-staging-app.container
-swedeb_staging@pdf-server:~$ manage-quadlet remove
-swedeb_staging@pdf-server:~$ manage-quadlet install
-```
+To apply changes to the standalone API and workers, run `make check-idle && make restart && make verify`. `make restart` does not restart Redis.
 
-## How do I update Swedeb image on PDF-server?
+## How do I update the Swedeb image on the deployment host?
 
-Enter Quadlet shell, then:
+Check `Image=` in the installed API and worker units before choosing a deployment command:
 
-```bash
-swedeb_staging@pdf-server:~$ podman image pull ghcr.io/humlab-swedeb/swedeb-api:staging
-manage-quadlet remove
-manage-quadlet install
-```
-
-Replace `staging` with the version you want to update (e.g. `latest` or specific version)
+- **Local image** (`localhost/swedeb-api:staging` in the checked-in units): follow the [standalone deployment procedure](./OPERATIONS.md#standalone-image-with-rootless-quadlets). It builds the image on the host. Pulling from GHCR does not update this tag.
+- **GHCR image** (`ghcr.io/humlab-swedeb/swedeb-api:<tag>`): use [`./manage-target staging deploy`](../manage-target) for the staging tag or `./manage-target production deploy --image-tag <version>` with the approved version. The helper pulls that tag and reinstalls the deployment. It does not change `Image=` or ship configuration files, so confirm that the installed units select the tag before deploying.
 
 ## How do I open a shell in a container?
 
-Enter Quadlet shell, then:
+As the service user on the deployment host, list the running containers and open a shell in the one you need. This example opens the API container:
 
 ```bash
-swedeb_staging@pdf-server:~$ podman ps
-#  ---> find container and it's ID xyz
-swedeb_staging@pdf-server:~$ podman exec -it "xyz" /bin/bash
+podman ps
+podman exec -it swedeb-api /bin/bash
 ```
 
----
+## How do I check that N-grams and KWIC use separate workers?
+
+In the checked-in deployment, `ngrams-worker.service` listens on the `ngrams` queue and `multiprocessing-worker.service` listens on the `multiprocessing` queue for KWIC. Start with the [post-deployment checks](./OPERATIONS.md#post-deployment-verification).
+
+For a more thorough check, run [`scripts/verify_ngram_isolation.sh`](../scripts/verify_ngram_isolation.sh) as the service user on an idle staging host. It checks that KWIC can finish while an N-gram query runs and that a second N-gram ticket waits in Redis. It deliberately kills a shard process from its first N-gram ticket to test failure handling and leaves the second ticket running. Do not use it as a routine health check on a live deployment.
 
 ## What data does a running Swedeb API instance use?
 
-All paths resolve from `config/config.yml` (config key shown in parentheses).
+The API and workers read `SWEDEB_CONFIG_PATH`, which defaults to [`config/config.yml`](../config/config.yml). Check the active config and resolve its paths **inside** the container. The checked-in Quadlets mount the corpus at `/data` read-only; the sample config's `./data/...` paths assume a local checkout. See [Data Layout](./OPERATIONS.md#data-layout) for the mounts.
 
-### 1. Speech Index (Document Index)
+The API loads these resources on first use unless `startup.preload: true` is set. The general Celery worker preloads the corpus loader's resources at startup. The dedicated KWIC worker preloads only the columns it needs from the bootstrap speech index, and the dedicated N-gram worker does not preload any corpus data.
 
-**Purpose**: In-memory DataFrame of all speeches — the primary filter/join table used by every query.  
-**Config**: `dtm.folder` + `dtm.tag` (currently `dtm.folder=/data/swedeb/v1.1.0/dtm/text`, `dtm.tag=text`)
+### 1. DTM document index
 
-| Priority        | File                                                    | Notes                       |
-|-----------------|---------------------------------------------------------|-----------------------------|
-| 1st (preferred) | `{dtm.folder}/{dtm.tag}_document_index.prepped.feather` | Slimmed+typed feather cache |
-| 2nd             | `{dtm.folder}/{dtm.tag}_document_index.feather`         | Raw feather                 |
-| 3rd (fallback)  | `{dtm.folder}/{dtm.tag}_document_index.csv.gz`          | Original source             |
+The DTM document index maps matrix rows to speeches and their metadata. The metadata year-range lookup also uses it. Its location comes from `dtm.folder` and `dtm.tag` (`./data/v1.4.1/dtm/text` and `text` in the sample config). This is separate from the decoded speech index in the bootstrap corpus.
 
-Writes `.prepped.feather` on first load from feather/CSV. See `api_swedeb/core/load.py::load_speech_index()`.
+| Preference | File relative to `dtm.folder` | Contents |
+|---|---|---|
+| 1 | `{dtm.tag}_document_index.prepped.feather` | Selected columns with normalized types |
+| 2 | `{dtm.tag}_document_index.feather` | Raw Feather index |
+| 3 | `{dtm.tag}_document_index.csv.gz` | Source CSV |
 
-### 2. Document-Term Matrix (VectorizedCorpus / DTM)
+[`load_speech_index()`](../api_swedeb/core/load.py) checks file modification times against the next source format. If it falls back to raw Feather, it writes the prepared Feather file. If it falls back to CSV, it writes raw Feather instead. Prepare current Feather files before mounting the data read-only so the loader does not have to write them.
 
-**Purpose**: Sparse term-frequency matrix backing word trends and n-gram queries.  
-**Config**: `dtm.folder`, `dtm.tag`
+### 2. Document-term matrix (DTM)
 
-| File                                                   | Notes                                                |
-|--------------------------------------------------------|------------------------------------------------------|
-| `{dtm.folder}/{dtm.tag}_vector_data.npz` **or** `…npy` | The document-term matrix — `.npz` or `.npy`          |
-| `{dtm.folder}/{dtm.tag}_vectorizer_data.pickle`        | Vocabulary (`token2id`), doc index, term frequencies |
-| `{dtm.folder}/{dtm.tag}_document_index.csv.gz`         | Document index (if not loaded separately)            |
-| `{dtm.folder}/{dtm.tag}_overridden_term_frequency.npy` | Optional TF override                                 |
+Word trends use the DTM. N-gram counts come from CWB instead. The [DTM loader](../api_swedeb/core/dtm/store.py) reads these files from `dtm.folder`:
 
-Only loaded on first word-trends or n-gram request (lazy). See `api_swedeb/core/load.py::load_dtm_corpus()`.
+| File | Contents |
+|---|---|
+| `{dtm.tag}_vector_data.npz` or `{dtm.tag}_vector_data.npy` | Term counts by speech. The loader prefers the sparse `.npz` if both exist. |
+| `{dtm.tag}_token2id.json.gz` | Vocabulary mapping from token to ID |
+| `{dtm.tag}_document_index.*` | Document index in the first available format listed above |
+| `{dtm.tag}_overridden_term_frequency.npy` | Optional term-frequency override |
 
-The document-term matrix — exactly one format is present. `.npz` is a sparse CSR matrix (default, built with `compressed=True`); `.npy` is a dense numpy array (legacy, built with `compressed=False`). Load code tries `.npz` first, falls back to `.npy`.
+The DTM loader reads the vocabulary and index as separate files; it does not read a `_vectorizer_data.pickle` bundle.
 
-### 3. Metadata SQLite Database (PersonCodecs)
+### 3. Metadata SQLite database
 
-**Purpose**: Code tables for decoding integer IDs to human-readable labels (party, gender, chamber, etc.) and the full `persons_of_interest` speaker manifest.  
-**Config**: `metadata.filename` → `/data/swedeb/v1.1.0/riksprot_metadata.db`
+`metadata.filename` points to the SQLite database (`./data/metadata/riksprot_metadata.v1.1.3.db` in the sample config). [`PersonCodecs`](../api_swedeb/core/person_codecs.py) uses the tables in `mappings.tables` to decode IDs into display labels and load the speaker manifest.
 
-Tables loaded via `PersonCodecs` (declared in `config.yml → mappings.tables`):
-
-| Table                 | Primary key          |
+| Table                 | Key column           |
 |-----------------------|----------------------|
 | `chamber`             | `chamber_id`         |
 | `gender`              | `gender_id`          |
@@ -105,97 +96,37 @@ Tables loaded via `PersonCodecs` (declared in `config.yml → mappings.tables`):
 | `persons_of_interest` | `person_id`          |
 | `person_party`        | `person_party_id`    |
 
-Table accessed directly by the speech text backends (outside `PersonCodecs`):
+[`SpeechRepository`](../api_swedeb/core/speech_repository.py) reads `speaker_note_id` and `speaker_note` from `speaker_notes` directly when the speech repository is initialized.
 
-| Table           | Columns used                      | Access point |
-|-----------------|-----------------------------------|--------------|
-| `speaker_notes` | `speaker_note_id`, `speaker_note` | `SpeechRepositoryFast._speaker_note_id2note` (prebuilt backend) and `SpeechTextRepository.speaker_note_id2note` (legacy backend) — lazy-loaded on first speech retrieval |
+### 4. CWB corpus (KWIC and N-grams)
 
-See `api_swedeb/core/codecs.py::PersonCodecs`, `api_swedeb/core/speech_repository_fast.py`, `api_swedeb/legacy/speech_lookup.py`.
+The Corpus Workbench (CWB) provides the token positions and annotations used by KWIC and N-gram queries. The sample config uses `cwb.registry_dir: ./data/v1.4.1/registry` and `cwb.corpus_name: RIKSPROT_CORPUS`, with a registry file named `riksprot_corpus`. Check that the registry's `HOME` path points to the binary corpus directory inside the container.
 
-### 4. CWB Corpus (KWIC and N-grams)
+The corpus is opened on demand. Multiprocess queries create a separate `ccc-*` working directory per shard under the system temp directory.
 
-**Purpose**: Positionally-indexed word corpus queried via CQP for keyword-in-context and n-gram analysis.  
-**Config**: `cwb.registry_dir`, `cwb.corpus_name`
+### 5. Prebuilt speech corpus
 
-| Resource              | Location                                                                           |
-|-----------------------|------------------------------------------------------------------------------------|
-| Registry file         | `{cwb.registry_dir}/{cwb.corpus_name}` (e.g. `/some-path/registry/RIKSPROT_PROT`) |
-| Corpus data directory | Declared inside the registry file (binary CWB data — positional attribute files)  |
-| Temp working dir      | `/tmp/ccc-*` (created per session by the `ccc` package)                            |
+The API reads speech metadata and text from `speech.bootstrap_corpus_folder`. There is no `speech.storage_backend` switch, and the API does not fall back to the ZIP files under `vrt.folder`.
 
-Accessed on demand for each KWIC/n-gram query; not preloaded into memory. See `api_swedeb/core/cwb/`.
+| File relative to `speech.bootstrap_corpus_folder` | What reads it |
+|---|---|
+| `speech_index.feather` | The [corpus loader](../api_swedeb/api/services/corpus_loader.py) reads the decoded metadata for speech lists, KWIC enrichment, and protocol page ranges. |
+| `speech_lookup.feather` | [`SpeechStore`](../api_swedeb/core/speech_store.py) reads it when initialized to map each speech ID to a file and row. |
+| `{year}/{protocol_name}.feather` | `SpeechStore` loads these tables on demand for speech text and keeps up to 1024 protocol tables per store in its least-recently-used cache. |
 
-### 5. Speech Text — Backend
+### Which corpus files are not needed at runtime?
 
-One of two backends is active, controlled by `speech.storage_backend` in `config.yml`.
+With the sample configuration, the API does not read `dtm/lemma/`, the top-level `speech-index.csv.gz` and `speech-index.feather` exports, or `tagged_frames/` ZIP archives. Do not confuse those top-level exports with the required `speeches/bootstrap_corpus/speech_index.feather`.
 
-#### 5a. Legacy backend (`storage_backend: legacy`)
-
-**Config**: `vrt.folder`
-
-| Resource                                  | Notes                                                                          |
-|-------------------------------------------|--------------------------------------------------------------------------------|
-| `{vrt.folder}/{year}/{protocol_name}.zip` | Per-protocol ZIP files containing `metadata.json` + POS-tagged utterance JSON |
-
-Accessed lazily per speech retrieval request. See `api_swedeb/legacy/load.py::ZipLoader`.
-
-#### 5b. Prebuilt backend (`storage_backend: prebuilt`)
-
-**Config**: `speech.bootstrap_corpus_folder`
-
-| File                                                       | Notes                                                           |
-|------------------------------------------------------------|-----------------------------------------------------------------|
-| `{bootstrap_corpus_folder}/speech_lookup.feather`          | Speech-ID → (feather_file, row) index, loaded at startup        |
-| `{bootstrap_corpus_folder}/{year}/{protocol_name}.feather` | Per-protocol speech tables, LRU-cached (default: 128 protocols) |
-
-See `api_swedeb/core/speech_store.py::SpeechStore` and `api_swedeb/core/speech_repository_fast.py`.
-
-### Summary
-
-| Resource               | Format             | Config key                              | Load trigger                                  |
-|------------------------|--------------------|-----------------------------------------|-----------------------------------------------|
-| Speech index           | Feather / CSV.gz   | `dtm.folder` + `dtm.tag`               | App startup (lazy on first request)           |
-| DTM / VectorizedCorpus | `.npz` + `.pickle` | `dtm.folder` + `dtm.tag`               | First word-trends or n-gram request           |
-| Speech text (legacy)   | ZIP/JSON           | `vrt.folder`                            | Each speech retrieval request                 |
-| Speech text (prebuilt) | Feather            | `speech.bootstrap_corpus_folder`        | Lookup index at startup; data files on demand |
-| Metadata DB            | SQLite             | `metadata.filename`                     | App startup (lazy on first request)           |
-| CWB corpus             | Binary CWB data    | `cwb.registry_dir` + `cwb.corpus_name` | Each KWIC/n-gram query                        |
-
-### Appendix: Folder Inventory (`data/1867-2020/v1.4.1/`)
-
-| Path (relative to `data/1867-2020/`)              | Description                           | API uses?               | Notes                                                   |
-|---------------------------------------------------|---------------------------------------|-------------------------|---------------------------------------------------------|
-| `cwb/`                                            | CWB binary corpus data                | **Yes**                 | Referenced by the registry file                         |
-| `dtm/text/*`                                      | Speech index (CSV.gz / *.feather)     | **Yes**                 | Primary filter table; loaded at startup                 |
-| `metadata/riksprot_metadata.v1.1.3.db`            | Metadata SQLite database              | **Yes**                 | Source of all PersonCodecs tables + `speaker_notes`     |
-| `speeches/bootstrap_corpus/{year}/prot-*.feather` | Per-protocol speech tables            | **Yes** (prebuilt only) | LRU-cached on demand when `storage_backend: prebuilt`   |
-| `speeches/bootstrap_corpus/speech_lookup.feather` | Speech-ID → feather location index    | **Yes** (prebuilt only) | Loaded at startup when `storage_backend: prebuilt`      |
-| `tagged_frames/{year}/prot-*.zip`                 | ZIP archives of POS-tagged utterances | **Yes** (legacy only)   | Used when `storage_backend: legacy`; per-request, lazy  |
-| `dehyphen/word-frequencies.pkl`                   | Word frequency table                  | No                      | Build-time dehyphenation only                           |
-| `dtm/*.yml`                                       | Vectorization option files            | No                      | Build-time options, not read at runtime                 |
-| `dtm/lemma/`                                      | DTM built on lemma tokens             | No                      | Config sets `dtm.tag=text`; lemma corpus not configured |
-| `metadata/v1.1.3/*.csv`                           | Raw metadata CSV files                | No                      | Used to build the `.db`; not read at runtime            |
-| `registry/riksprot_1867_2020_v141`                | CWB registry file                     | Indirectly              | Installed to `cwb.registry_dir` at deploy time          |
-| `riksdagen-records/`                              | Source ParlaCLARIN XML                | No                      | Upstream source; not read by API                        |
-| `speech-index.csv.gz`, `speech-index.feather`     | Top-level speech index copies         | No                      | Standalone exports; API loads from `dtm/text/`          |
-| `speeches/bootstrap_corpus/speech_index.feather`  | Speech index inside bootstrap corpus  | No                      | Build artifact; API uses `dtm/text/` index instead      |
-| `speeches/tagged_frames_speeches_lemma.feather/`  | Tagged speech feather dataset (lemma) | No                      | Build artifact                                          |
-| `speeches/tagged_frames_speeches_text.feather/`   | Tagged speech feather dataset         | No                      | Build artifact                                          |
-| `speeches/text_speeches_base.zip`                 | Plain text speeches ZIP               | No                      | Build artifact                                          |
-| `speeches/text_speeches_dedent_dehyphen.zip`      | Dehyphenated speeches ZIP             | No                      | Build artifact                                          |
-| `vrt/*.vrt.gz`                                    | VRT source files                      | No                      | Used to build the CWB corpus; not read at runtime       |
-
-- `tagged_frames/config*.yml`, `version`, `metadata_version` are version/config marker files, not used (build artifacts)
-- `Makefile`, `*.log`, `opts/`, `protocols.txt`, `tag.sh`, `.env` are build tooling and logs, not used (pipeline artefacts)
+Raw metadata CSVs, source ParlaCLARIN XML in `riksdagen-records/`, `vrt/*.vrt.gz`, dehyphenation data, and intermediate speech exports are inputs or outputs of the corpus build, not runtime dependencies. Keep them if you need to rebuild the corpus.
 
 ## Which CWB s-attributes are actually used at runtime?
 
-The CWB corpus (`riksprot_corpus`) is queried in two ways: filter criteria in CQP expressions, and s-attribute fetches in concordance results. The tables below cover both.
+KWIC and N-grams use CWB structural attributes in CQP filters and fetch `speech_id` in concordance results.
 
 ### S-attributes used as filter criteria (`:: (a.<attr>=...)`)
 
-Generated by `api_swedeb/mappers/cqp_opts.py::query_params_to_CQP_criterias` from `CommonQueryParams`.
+[`query_params_to_CQP_criterias()`](../api_swedeb/mappers/cqp_opts.py) maps these `CommonQueryParams` fields:
 
 | `CommonQueryParams` field | CQP attribute             | Registry entry              |
 |---------------------------|---------------------------|-----------------------------|
@@ -209,29 +140,12 @@ Generated by `api_swedeb/mappers/cqp_opts.py::query_params_to_CQP_criterias` fro
 
 ### S-attributes fetched from concordance results (`s_show=`)
 
-Both KWIC (`singleprocess.py`) and n-grams (`compute.py`) request only `speech_id`. All other metadata (year, speaker, party, title, date…) is resolved from the prebuilt feather index (`SpeechStore`), not from CWB.
-
-| S-attribute | Used in `s_show`? |
-|-------------|-------------------|
-| `speech_id` | Yes               |
-| All others  | No                |
+Both [KWIC](../api_swedeb/core/kwic/singleprocess.py) and [N-grams](../api_swedeb/core/n_grams/compute.py) request only `speech_id` in `s_show`. KWIC uses that ID to join display metadata from the bootstrap `speech_index.feather`. N-gram computation aggregates counts and speech IDs directly from CWB without that join.
 
 ### `within` structure
 
-All queries use `within speech`, so the `speech` parent structure is required. No `within year` or `within protocol` is used in production.
+API-generated KWIC and N-gram queries use `within speech`, so the `speech` parent structure is required. They do not use `within year` or `within protocol`, but filters still use `year_year` and `protocol_chamber`.
 
 ### S-attributes never referenced at runtime
 
-These are encoded in the corpus but never queried or fetched:
-
-| Registry entry     | Verdict                              |
-|--------------------|--------------------------------------|
-| `year_title`       | Unused — only `year_year` is queried |
-| `protocol_title`   | Unused                               |
-| `protocol_date`    | Unused                               |
-| `speech_title`     | Unused (metadata comes from feather) |
-| `speech_date`      | Unused (metadata comes from feather) |
-| `speech_name`      | Unused (metadata comes from feather) |
-| `speech_page_number` | Unused (metadata comes from feather) |
-
-Removing these from the registry alone does not reclaim disk space — the corpus would need to be re-encoded without them using `cwb-encode`.
+The API does not query or fetch `year_title`, `protocol_title`, `protocol_date`, `speech_title`, `speech_date`, `speech_name`, or `speech_page_number`. Removing registry entries alone does not reclaim disk space. To omit the underlying data files, the corpus must be re-encoded without those attributes using `cwb-encode`.

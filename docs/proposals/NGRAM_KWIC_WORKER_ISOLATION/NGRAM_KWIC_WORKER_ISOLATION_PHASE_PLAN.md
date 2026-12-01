@@ -6,29 +6,28 @@
 
 ## Summary
 
-This plan delivers the short-term containment in the proposal in three phases. Phase 1 ships everything the proposal approves as one change except the hit limit: separate queues and workers, a prefetch of one, an N-gram process cap, task time limits, pool-failure handling, blocking handlers moved off the event loop, diagnostics and documentation. Phase 2 adds the submit-time hit limit once its threshold and phrase rule are decided. Phase 3 measures the contained system and decides whether a fair N-gram scheduler is needed.
+Phase 1 delivered separate queues and workers, a prefetch of one, an N-gram process cap, task time limits, pool-failure handling, blocking handlers moved off the event loop, diagnostics and documentation. Phase 3 measures the contained system and decides whether a fair N-gram scheduler is needed.
 
 The hang fix (#405, `P-AC-0`) is already done and is not a phase here. If Phase 3 approves the scheduler, its implementation is added to this plan as a new phase at that point.
 
 ## Problem
 
-The confirmed hang is fixed, but the system can still block KWIC and the API. KWIC and N-gram share one solo worker slot, nothing ends a task that runs too long or loses a child, nothing rejects very large N-gram queries, and blocking work runs on the API's only event loop.
+Before Phase 1, KWIC and N-gram shared one solo worker slot, a task could run indefinitely, and blocking work ran on the API's only event loop. Phase 1 addressed those problems. A long N-gram ticket can still delay other N-gram tickets.
 
 ## Scope
 
-This plan covers backend and deployment changes for `P-AC-1` to `P-AC-8`, and the measurement and decision for `P-AC-9`.
+This plan covers backend and deployment changes for `P-AC-1` to `P-AC-4` and `P-AC-6` to `P-AC-8`, plus the measurement and decision for `P-AC-9`.
 
-It does not cover the scheduler implementation, N-gram compute optimization, frontend changes beyond handling the new rejection, extra uvicorn workers, or multi-host scaling.
+It does not cover the scheduler implementation, N-gram compute optimization, frontend changes, extra uvicorn workers, or multi-host scaling. The former Phase 2 is deferred to [#451](https://github.com/humlab-swedeb/swedeb-api/issues/451) and does not block Phase 3. The remaining phase numbers are unchanged.
 
 ## Current Position
 
-Verified at commit `ef6d79c`:
+Phase 1 is complete and validated in production; see its readiness section below. The baseline before containment was verified at commit `ef6d79c`:
 
 - `api_swedeb/celery_app.py` routes `execute_kwic_ticket` and `execute_ngrams_ticket` to the `multiprocessing` queue, and the KWIC and N-gram routers dispatch there through `get_multiprocessing_queue_name()`. `config/config.yml` has `celery.default_queue` and `celery.multiprocessing_queue`; there is no N-gram queue key.
 - `docker/quadlets/multiprocessing-worker.container` runs one worker with `--pool=solo --concurrency=1 --queues=multiprocessing`. No prefetch multiplier, time limit or `acks_late` is set.
 - `create_shard_pool` (`api_swedeb/core/process_pool.py`) returns `mp.Pool(..., initializer=reset_signal_handlers)`, forked from the worker. `NGramsTicketService` passes `num_processes=None`, so N-gram uses one child per CPU (32 in production). KWIC reads `kwic.num_processes` (8).
 - Every handler in `kwic_router.py`, `ngrams_router.py` and `word_trends_router.py` is `async def`, including the page, estimate and word-trends endpoints that do blocking work.
-- `/ngrams/estimate` exists, counts single tokens only, and is not called at submit time.
 - `docs/DESIGN.md`, `docs/DEVELOPMENT.md`, `docs/OPERATIONS.md` and `docs/DIAGRAMS.md` describe the queues; the proposal reports that the design and development guides do not match the routing.
 - The pool-terminate regression test from #405 exists in `tests/regression/test_pool_terminate_regression.py`.
 - No handler in the KWIC, N-gram or word-trends routers runs CQP in the API process in production; ticket submits dispatch to Celery. CQP runs in the API process in two places: the deprecated `/kwic` and `/ngrams` endpoints in `deprecated_endpoints.py`, through `get_cwb_corpus` with the shared `/tmp/ccc-*` data directory, and the development-mode `BackgroundTasks` fallback when Celery is not used.
@@ -38,7 +37,7 @@ Verified at commit `ef6d79c`:
   - The next N-gram ticket waited behind it for about 18 minutes, then ran in 3.4 s. Users saw this as a stuck queue, but it was queueing, not a hang.
   - The API container used 14 GB, against 4.4 GB for the default worker. The result store's in-memory artifact cache (`cache.artifact_cache_max_entries`, 16) keys entries by ticket and shards completed, so each partial version of a large aggregate can be cached separately. Not verified as the cause.
   - About 150 zombie `sh` processes had piled up in the multiprocessing worker, because Celery ran as PID 1. Fixed separately with `RunInit=true` in the worker quadlets.
-- [#416](https://github.com/humlab-swedeb/swedeb-api/issues/416) proposes a cheaper shard merge and throttled partial writes. It is independent of this plan and can ship before Phase 1.
+- [#416](https://github.com/humlab-swedeb/swedeb-api/issues/416) tracked the cheaper shard merge and throttled partial writes delivered separately in #417.
 
 ## Phase Plan
 
@@ -55,7 +54,7 @@ A running or failing N-gram ticket can no longer block KWIC tickets or other API
 - `worker_prefetch_multiplier=1` for both ticket workers.
 - `ngrams.num_processes`, default 8, passed to `execute_ngrams_multiprocess`.
 - A stall timeout on N-gram and KWIC ticket tasks: the ticket fails when no shard result arrives within the timeout. Time the parent spends merging and writing does not count. Add a generous hard ceiling on total task time as a backstop only. No soft wall-clock limit, so slow but progressing tickets keep running. If `--pool=solo` does not enforce Celery's hard limit, enforce the ceiling inside the task.
-- Initial values: stall timeout 10 minutes, hard ceiling 2 hours. Both are configuration and are tuned in Phase 3.
+- The repository defaults are 10 minutes for the stall timeout and 55 minutes for the hard ceiling. Phase 3 reviews the deployed values.
 - `ProcessPoolExecutor` for N-gram execution, so a dead child raises `BrokenProcessPool` and fails the ticket.
 - `spawn` or `forkserver` start method for pool children, chosen from measured startup cost.
 - Blocking KWIC, N-gram and word-trends handlers changed to plain `def`, after checking that the shared state they touch is thread-safe.
@@ -72,7 +71,7 @@ A running or failing N-gram ticket can no longer block KWIC tickets or other API
 - Configurable N-gram process cap, stall timeout and hard ceiling.
 - Tickets that fail instead of hanging when a child dies or a limit expires.
 - An event loop that stays responsive during blocking handler work.
-- Per-ticket duration and process logs, which Phase 2 and Phase 3 use.
+- Per-ticket duration and process logs for Phase 3.
 - Updated runtime and development documentation.
 
 **Acceptance Criteria**
@@ -99,65 +98,19 @@ A running or failing N-gram ticket can no longer block KWIC tickets or other API
 **Task-Plan Handoff**
 
 - Source criteria: `P-AC-1` to `P-AC-4`, `P-AC-6` to `P-AC-8`.
-- Fixed decisions: separate queues and workers; Celery concurrency 1 per N-gram worker; prefetch of one; `ngrams.num_processes` 8; a stall timeout (10 minutes) and a hard ceiling (2 hours) instead of a soft wall-clock limit; `ProcessPoolExecutor` for N-gram; a non-fork start method; plain `def` for blocking handlers in the KWIC, N-gram and word-trends routers; no extra uvicorn workers; ticket contracts and aggregate semantics unchanged.
+- Fixed decisions: separate queues and workers; Celery concurrency 1 per N-gram worker; prefetch of one; `ngrams.num_processes` 8; a configurable stall timeout and hard ceiling instead of a soft wall-clock limit; `ProcessPoolExecutor` for N-gram; a non-fork start method; plain `def` for blocking handlers in the KWIC, N-gram and word-trends routers; no extra uvicorn workers; ticket contracts and aggregate semantics unchanged.
 - Out of scope: the deprecated endpoints keep `async def`. They run CQP with the shared `cwb-ccc` data directory, so moving them to the thread pool would need a per-call `data_dir` or a lock first.
 - Constraints: new configuration keys go in `config/config.yml`, `tests/templates/config.yml.jinja` and `tests/config.yml`; the API and workers share the broker and the ticket-artifact volume; the process cap must leave room for the API, the KWIC pool and the default worker; the stall timeout must exceed the longest single-shard run at the chosen shard count.
 - N-gram shard count currently defaults to the process count. With a cap of 8, check whether to keep 8 larger shards or set the shard count separately, as KWIC does with `kwic.num_shards`, and record per-shard memory for the choice.
 - Resolve inside the phase by measurement or inspection, recording the result in the task plan:
   - whether `--pool=solo` enforces Celery's hard time limit;
-  - `spawn` versus `forkserver`, from measured startup cost (open question 3);
-  - which router handlers do blocking work, and whether the non-CQP state they touch, such as the result-store caches, is thread-safe (open question 4);
+  - `spawn` versus `forkserver`, from measured startup cost;
+  - which router handlers do blocking work, and whether the non-CQP state they touch, such as the result-store caches, is thread-safe;
   - whether the result store's in-memory artifact cache is bounded by memory or only by entry count, given the 14 GB API container seen on 2026-11-29. If it is bounded only by count, bound it before running page handlers in parallel threads.
 
 **Readiness**
 
-Implemented: Areas 1 to 3 in #423, #427, #431 and #435, documentation in Area 4; see the [Phase 1 task plan](./NGRAM_KWIC_WORKER_ISOLATION_PHASE_1_TASK_PLAN.md) for the validation evidence and the in-phase results (`forkserver`, the blocking handlers and the artifact cache bound). The deployment checks (`V-15` in the task plan: KWIC during a long N-gram ticket, a queued N-gram ticket, a killed child) remain to be run on the production host.
-
-### Phase 2: Submit-Time Hit Limit
-
-**Goal**
-
-The API rejects N-gram queries above a configured hit limit before a ticket is created.
-
-**Focus**
-
-- A configurable hit limit checked at submit time with the existing DTM estimate.
-- A client error that tells the user to narrow the query.
-- The agreed rule for phrase queries.
-- Documentation of the limit.
-
-**Depends On**
-
-- Phase 1 duration logs, as data for the threshold.
-- Decision: the initial hit limit (open question 1).
-- Decision: how the limit treats phrase queries, given the single-token estimate (open question 2).
-
-**Outputs**
-
-- Oversized N-gram queries rejected with a client error, with no pending ticket left behind.
-
-**Acceptance Criteria**
-
-- `PH2-AC-1` (from `P-AC-5`) An N-gram query above the configured hit limit is rejected at submit time with a client error that tells the user to narrow the query, and no ticket is created or left pending.
-- `PH2-AC-2` (from `P-AC-5`) Phrase queries follow the decided rule.
-- `PH2-AC-3` (from `P-AC-7`) Queries under the limit are accepted and return the same results as before.
-- `PH2-AC-4` (from `P-AC-8`) The limit and the rejection response are documented.
-
-**Validation Milestones**
-
-- `VM-8` Submit tests for a query above the limit, a query below it and a phrase query. Covers `PH2-AC-1`, `PH2-AC-2`, `PH2-AC-3`.
-- `VM-9` Documentation review against the configuration and the generated OpenAPI definition. Covers `PH2-AC-4`.
-
-**Task-Plan Handoff**
-
-- Source criteria: `P-AC-5`, `P-AC-7`, `P-AC-8`.
-- Fixed decisions: reject at submit time; use the existing DTM estimate; return a client error through `HTTPException`.
-- Constraint: the rejection is the only API contract change; existing clients need no change beyond handling it.
-- Blocking questions: open questions 1 (hit limit value) and 2 (phrase rule).
-
-**Readiness**
-
-Requires decisions on the hit limit value and the phrase-query rule.
+Implemented: Areas 1 to 3 in #423, #427, #431 and #435, documentation in Area 4; see the [Phase 1 task plan](./NGRAM_KWIC_WORKER_ISOLATION_PHASE_1_TASK_PLAN.md) for the validation evidence and the in-phase results (`forkserver`, the blocking handlers and the artifact cache bound). The deployment checks (`V-15` in the task plan: KWIC during a long N-gram ticket, a queued N-gram ticket, a killed child, paging a partial ticket) passed on the production host on 2026-11-30. Phase 1 is complete.
 
 ### Phase 3: Measure and Decide on Bounded Scheduling
 
@@ -174,7 +127,6 @@ Decide, from measurements of the contained system, whether a fair N-gram schedul
 **Depends On**
 
 - Phase 1 deployed, with its diagnostics.
-- Phase 2 deployed, so measurements reflect the final limits. Measurement can start before Phase 2 if Phase 2 is delayed; the decision must then state which limits were in place.
 
 **Outputs**
 
@@ -195,16 +147,16 @@ Decide, from measurements of the contained system, whether a fair N-gram schedul
 
 - Source criteria: `P-AC-9`, `P-AC-2`.
 - Fixed decision: do not raise Celery concurrency without counting each task's child processes.
-- Known input: after Phase 1, N-gram tickets still run one at a time on the N-gram worker. On 2026-11-29 a 3-second N-gram ticket waited about 18 minutes behind a 1079-second one. Measure how often this happens, and measure again after #416.
+- Known input: after Phase 1, N-gram tickets still run one at a time on the N-gram worker. On 2026-11-29 a 3-second N-gram ticket waited about 18 minutes behind a 1079-second one. Measure how often this happens with the cheaper merge from #417 in place, and record which process and runtime limits are in use.
 - Blocking question: what counts as representative load. Define it before measuring.
 
 **Readiness**
 
-Requires Phase 1 in production and a definition of representative load.
+Phase 1 is deployed. Define representative load before writing the task plan.
 
 ## Cross-Phase Rules
 
-- Keep KWIC and N-gram ticket contracts, status values, partial-aggregate updates and final result shapes unchanged; the Phase 2 rejection is the only contract change.
+- Keep KWIC and N-gram ticket contracts, status values, partial-aggregate updates and final result shapes unchanged.
 - Choose limit values from measured data where it exists, and record where an initial value is a guess.
 - Keep queue names in the quadlets aligned with `config/config.yml`.
 - Update documentation in the same change as the behavior it describes.
@@ -212,7 +164,7 @@ Requires Phase 1 in production and a definition of representative load.
 
 ## Validation Strategy
 
-- Unit tests for routing, dispatch, configuration reaching the executor, and the submit-time rejection.
+- Unit tests for routing, dispatch and configuration reaching the executor.
 - Failure tests that kill a child, stall a shard, expire the hard ceiling and raise from a shard or callback, each ending in error status within a bounded time, plus a slow but progressing ticket that completes.
 - A worker-backed integration run for KWIC completion during a long N-gram ticket.
 - A concurrency test for event-loop responsiveness during each converted handler.

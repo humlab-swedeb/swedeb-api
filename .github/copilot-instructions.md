@@ -1,6 +1,6 @@
 # Swedeb API - AI Coding Instructions
 
-The shared rules for this repository are in the root [`AGENTS.md`](../AGENTS.md): architecture, configuration, cross-cutting rules, commands, tasks and Git workflow. Copilot loads that file itself. If it is not in your context, read it before starting work.
+The shared rules for this repository are in the root [`AGENTS.md`](../AGENTS.md): architecture, configuration, cross-cutting rules, commands, tasks and Git workflow. VS Code’s Copilot harness loads the root guide independently of this link. If it is not in your context, read it before starting work.
 
 Do not copy rules from `AGENTS.md` into this file. Add a shared rule there.
 
