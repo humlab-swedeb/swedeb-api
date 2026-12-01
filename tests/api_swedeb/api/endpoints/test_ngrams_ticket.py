@@ -800,6 +800,37 @@ class TestStatusAndPageFlow:
         assert isinstance(first_docs, list)
         assert len(first_docs) >= 1
 
+    def test_page_items_carry_document_count_with_documents_by_default(self, ngrams_client):
+        client, store = ngrams_client
+        source = make_ready_ngram_ticket(store)
+
+        r = client.get(f"/v1/tools/ngrams/page/{source.ticket_id}", params={"page": 1, "page_size": 50})
+
+        assert r.status_code == 200
+        items = {item["ngram"]: item for item in r.json()["items"]}
+        assert items["social demokrati"]["documents"] == ["doc-1", "doc-2", "doc-3"]
+        assert items["social demokrati"]["document_count"] == 3
+        assert all(item["document_count"] == len(item["documents"]) for item in items.values())
+
+    def test_page_without_documents_returns_counts_only(self, ngrams_client):
+        """include_documents=false keeps pages small for n-grams that occur in many speeches."""
+        client, store = ngrams_client
+        source = make_ready_ngram_ticket(store)
+
+        r = client.get(
+            f"/v1/tools/ngrams/page/{source.ticket_id}",
+            params={"page": 1, "page_size": 50, "include_documents": "false"},
+        )
+
+        assert r.status_code == 200
+        items = {item["ngram"]: item for item in r.json()["items"]}
+        assert {ngram: item["document_count"] for ngram, item in items.items()} == {
+            "social demokrati": 3,
+            "demokratisk parti": 2,
+            "politisk system": 1,
+        }
+        assert all(item["documents"] == [] for item in items.values())
+
     def test_status_returns_404_for_unknown_ticket(self, ngrams_client):
         client, _ = ngrams_client
 

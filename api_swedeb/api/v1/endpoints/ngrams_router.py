@@ -141,6 +141,11 @@ def get_ngrams_ticket_page(
     page_size: int = Query(NGRAMS_DEFAULT_PAGE_SIZE, ge=1, description="Rows per page"),
     sort_by: NGramsTicketSortBy | None = Query(None, description="Column to sort by"),
     sort_order: SortOrder = Query(SortOrder.asc, description="Sort direction"),
+    include_documents: bool = Query(
+        True,
+        description="Include the speech IDs of each n-gram. Frequent n-grams can occur in hundreds of thousands "
+        "of speeches; use false and read document_count to keep pages small.",
+    ),
     ngrams_ticket_service: NGramsTicketService = Depends(get_ngrams_ticket_service),
     result_store: ResultStore = Depends(get_result_store),
 ) -> NGramsPage | NGramsTicketStatus | JSONResponse:
@@ -153,6 +158,7 @@ def get_ngrams_ticket_page(
             page_size=page_size,
             sort_by=sort_by,
             sort_order=sort_order,
+            include_documents=include_documents,
         )
     except ResultStoreNotFound as exc:
         raise HTTPException(status_code=404, detail="Ticket not found or expired") from exc
