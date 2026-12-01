@@ -9,8 +9,7 @@ The status reflects proposal-tree placement: root-level proposals are **Proposed
 | Proposal | Status | Decision summary |
 |---|---|---|
 | [Download metadata documentation](./DOWNLOAD_METADATA_DOCUMENTATION.md) | Proposed | Keep `manifest.json` as the machine-readable record and add backend-generated human-readable download provenance without wrapping JSONL or CSV exports. |
-| [Isolate and Bound N-Gram Ticket Execution](./NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md) | Proposed | The confirmed pool hang is fixed (#405). Next, separate N-gram and KWIC workers, cap N-gram processes, add time limits and a query size limit, and move blocking handlers off the event loop. |
-| [Query Execution Architecture for KWIC and N-Gram](./QUERY_EXECUTION_ARCHITECTURE.md) | Proposed | Record query costs, admit queries by estimated cost, reuse identical results, set one host resource budget, run one execution path everywhere, and choose the N-gram execution method from a measured spike. |
+| [Query Execution Architecture for KWIC and N-Gram](./QUERY_EXECUTION_ARCHITECTURE/QUERY_EXECUTION_ARCHITECTURE.md) | Proposed | Profile the N-gram path first and finish the remaining on-demand optimizations; then decide result reuse, a host budget, cost classes and fair N-gram scheduling from measurements. Service-wide cost records (#453) are on hold. |
 | [Split N-Gram Compute And Display Forms](./N_GRAM_SPLIT_COMPUTE_DISPLAY_FORM.md) | Proposed | Ignore delimiters when counting n-grams while preserving the original surface form for display and downloads. |
 | [Speech Archive Generator CLI](./SPEECH_ARCHIVE_GENERATE_SCRIPT.md) | Proposed | Add a CLI for generating filtered, self-contained speech archives using existing search and archive services. |
 
@@ -29,6 +28,7 @@ The status reflects proposal-tree placement: root-level proposals are **Proposed
 |---|---|---|
 | [Add Celery and Redis for Background Task Execution](./done/ADD_CELERY_AND_REDIS.md) | Done | Use Celery and Redis for long-running background ticket execution, beginning with KWIC and supporting future asynchronous workloads. |
 | [Create Merged Speech JSON Corpus](./done/IMPROVED_SPEECH_STORAGE.md) | Done | Consolidate per-protocol utterance JSON archives into a merged speech-level corpus for faster retrieval. |
+| [Isolate and Bound N-Gram Ticket Execution](./done/NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md) | Done | KWIC and N-gram workers are isolated, ticket runtime is bounded, and blocking handlers run off the event loop. Measuring queue waits and deciding on fair scheduling moved to Query Execution Architecture. |
 | [N-Gram Ticketed Speech Archive](./done/NGRAM_TICKETED_SPEECH_ARCHIVE.md) | Done | Add an asynchronous ticketed download for speech texts associated with n-gram search results by reusing the existing speech-archive flow. |
 | [KWIC Async Archive Export](./done/KWIC_ASYNC_ARCHIVE_EXPORT.md) | Done | Move large KWIC exports to a background archive job and provide a retrieval URL for the result. |
 | [Merged Speech Corpus for Fast Retrieval](./done/MERGED_SPEECH_CORPUS_DESIGN.md) | Done | Use a versioned Feather/Arrow speech-level corpus and lookup indexes to improve retrieval without adding a database service. |
