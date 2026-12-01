@@ -36,7 +36,7 @@ def extract_ordered_speech_ids(data: pd.DataFrame) -> list[str]:
     speech_ids: list[str] = []
 
     for value in data["documents"]:
-        if value is None:
+        if value is None or value is pd.NA:
             continue
         if isinstance(value, float) and math.isnan(value):
             continue
@@ -79,7 +79,8 @@ class NGramSpeechesArchiveService:
         if archive_format not in _SPEECH_ARCHIVE_FORMATS:
             raise ValueError(f"Unsupported speech archive format: {archive_format.value}")
 
-        data: pd.DataFrame = result_store.load_artifact(source_ticket_id)
+        # Same string backend as the n-gram page requests, which share the artifact cache.
+        data: pd.DataFrame = result_store.load_artifact(source_ticket_id, arrow_strings=True)
         speech_ids: list[str] = extract_ordered_speech_ids(data)
         if not speech_ids:
             raise EmptyNGramSpeechArchiveError("Source ticket has no speeches to archive")

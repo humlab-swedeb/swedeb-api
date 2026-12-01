@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import shutil
+import time
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -13,7 +15,10 @@ from pathlib import Path
 from threading import Lock
 from uuid import uuid4
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
+from pyarrow import feather
 
 from api_swedeb.api.services.ticket_state_store import TicketStateStore, serialize_ticket_meta
 from api_swedeb.core.configuration import ConfigValue
@@ -23,6 +28,47 @@ TICKET_ROW_ID = "_ticket_row_id"
 # Time kept back from a ticket's remaining lifetime so a worker can still merge the shards and
 # write the result, or write the error, before the ticket expires.
 WORK_FINISH_MARGIN_SECONDS = 120
+
+_request_timings: ContextVar[dict[str, float] | None] = ContextVar("result_store_request_timings", default=None)
+
+
+@contextlib.contextmanager
+def record_timings() -> Iterator[dict[str, float]]:
+    """Collect, for the duration of the block, the seconds this thread spends in ``ResultStore``
+    waiting for its locks (``lock_wait``, ``state_lock_wait``), reading artifacts (``read``) and
+    computing sort positions (``sort``). Yields the dict that receives the totals."""
+    timings: dict[str, float] = {}
+    token = _request_timings.set(timings)
+    try:
+        yield timings
+    finally:
+        _request_timings.reset(token)
+
+
+def _add_timing(name: str, seconds: float) -> None:
+    timings = _request_timings.get()
+    if timings is not None:
+        timings[name] = timings.get(name, 0.0) + seconds
+
+
+def _read_feather(path: Path, *, arrow_strings: bool) -> pd.DataFrame:
+    """Read a feather artifact. With *arrow_strings*, string columns stay Arrow-backed instead of
+    becoming one Python object per value, which makes reading, sizing and freeing large frames cheap."""
+    start = time.perf_counter()
+    try:
+        if not arrow_strings:
+            return pd.read_feather(path)
+        # One chunk per column: row lookups (take) on a many-chunk Arrow column are slow.
+        table = feather.read_table(path).combine_chunks()
+        return table.to_pandas(
+            types_mapper=lambda t: pd.ArrowDtype(t) if pa.types.is_string(t) or pa.types.is_large_string(t) else None
+        )
+    finally:
+        _add_timing("read", time.perf_counter() - start)
+
+
+def _frame_bytes(frame: pd.DataFrame) -> int:
+    return int(frame.memory_usage(deep=True).sum())
 
 
 class TicketStatus(StrEnum):
@@ -120,9 +166,9 @@ class ResultStore:
         # Both caches are keyed by (ticket_id, artifact version); see _artifact_version.
         self._artifact_cache: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
         self._artifact_cache_sizes: dict[tuple[str, str], int] = {}
-        self._sorted_positions_cache: OrderedDict[
-            tuple[str, str, tuple[str, ...], tuple[bool, ...]], tuple[int, ...]
-        ] = OrderedDict()
+        self._sorted_positions_cache: OrderedDict[tuple[str, str, tuple[str, ...], tuple[bool, ...]], np.ndarray] = (
+            OrderedDict()
+        )
 
     @classmethod
     def from_config(cls) -> "ResultStore":
@@ -143,7 +189,7 @@ class ResultStore:
         )
 
     async def startup(self) -> None:
-        with self._lock:
+        with self._locked(state=False):
             self.root_dir.mkdir(parents=True, exist_ok=True)
             (self.root_dir / "archives").mkdir(exist_ok=True)
             self._cleanup_partial_files_locked()
@@ -165,7 +211,7 @@ class ResultStore:
 
         Use this in Celery worker processes which do not have an asyncio event loop.
         """
-        with self._lock:
+        with self._locked(state=False):
             self.root_dir.mkdir(parents=True, exist_ok=True)
             (self.root_dir / "archives").mkdir(exist_ok=True)
             self._cleanup_partial_files_locked()
@@ -187,7 +233,7 @@ class ResultStore:
             with suppress(asyncio.CancelledError):
                 await cleanup_task
 
-        with self._lock:
+        with self._locked(state=False):
             self._cleanup_partial_files_locked()
             self._clear_artifact_cache_locked()
             self._sorted_positions_cache.clear()
@@ -199,12 +245,12 @@ class ResultStore:
 
     @property
     def artifact_bytes(self) -> int:
-        with self._lock:
+        with self._locked(state=False):
             return self._artifact_bytes_locked()
 
     @property
     def pending_jobs(self) -> int:
-        with self._lock:
+        with self._locked(state=False):
             return self._pending_jobs_locked()
 
     def create_ticket(
@@ -217,7 +263,7 @@ class ResultStore:
         manifest_meta: dict | None = None,
     ) -> TicketMeta:
         self.cleanup_expired()
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             if self._pending_jobs_locked() >= self.max_pending_jobs:
                 raise ResultStorePendingLimitError("Too many pending ticket jobs")
@@ -242,10 +288,16 @@ class ResultStore:
             return ticket
 
     def get_ticket(self, ticket_id: str) -> TicketMeta | None:
-        self.cleanup_expired()
-        with self._lock:
+        """Return a copy of the ticket, or ``None`` when it does not exist or has expired.
+
+        Expired tickets are deleted by ``cleanup_expired()``, which runs periodically; it is not run
+        here because it locks the whole store and reads every ticket.
+        """
+        with self._locked(state=False):
             ticket = self._get_ticket_locked(ticket_id)
-            return replace(ticket) if ticket is not None else None
+        if ticket is None or ticket.expires_at < datetime.now(UTC):
+            return None
+        return replace(ticket)
 
     def require_ticket(self, ticket_id: str) -> TicketMeta:
         ticket = self.get_ticket(ticket_id)
@@ -254,7 +306,7 @@ class ResultStore:
         return ticket
 
     def delete_ticket(self, ticket_id: str) -> None:
-        with self._lock, self._state_lock():
+        with self._locked():
             self._delete_ticket_locked(ticket_id)
 
     def touch_ticket(self, ticket_id: str) -> None:
@@ -265,7 +317,7 @@ class ResultStore:
         the ticket is missing or already expired. Never extends past the
         absolute lifetime cap measured from ticket creation.
         """
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -310,7 +362,7 @@ class ResultStore:
         if ttl_seconds <= 0:
             raise ValueError("ttl_seconds must be positive")
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -341,7 +393,7 @@ class ResultStore:
         created by the API, so this method inserts a minimal ``TicketMeta`` entry so
         that subsequent ``store_ready`` / ``store_error`` calls succeed.
         """
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             if self._get_ticket_locked(ticket_id) is None:
                 now = datetime.now(UTC)
@@ -365,7 +417,7 @@ class ResultStore:
         process uses this method to update its in-memory ``TicketMeta`` so that
         pending-job accounting and status responses reflect the completed task.
         """
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -397,7 +449,7 @@ class ResultStore:
 
     def sync_external_error(self, ticket_id: str, *, message: str) -> TicketMeta:
         """Mark a ticket as failed based on external worker state."""
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -425,23 +477,29 @@ class ResultStore:
         """
         return self._artifact_path(ticket_id)
 
-    def load_artifact(self, ticket_id: str) -> pd.DataFrame:
+    def load_artifact(self, ticket_id: str, *, arrow_strings: bool = False) -> pd.DataFrame:
+        """Return the ticket's artifact, from the cache when this version is cached.
+
+        With *arrow_strings*, string columns are Arrow-backed (see ``_read_feather``). The cache
+        holds one frame per artifact version, so all callers that load the same ticket must pass
+        the same value.
+        """
         ticket = self.require_ticket(ticket_id)
 
         if ticket.status == TicketStatus.PARTIAL:
-            return self._load_partial_artifact(ticket)
+            return self._load_partial_artifact(ticket, arrow_strings=arrow_strings)
 
         if ticket.artifact_path is None:
             raise ResultStoreNotFound("Ticket artifact not found or expired")
         if not ticket.artifact_path.exists():
-            with self._lock, self._state_lock():
+            with self._locked():
                 current = self._get_ticket_locked(ticket_id)
                 if current is not None:
                     self._delete_ticket_locked(ticket_id)
             raise ResultStoreNotFound("Ticket artifact not found or expired")
 
         version = _artifact_version(ticket)
-        with self._lock:
+        with self._locked(state=False):
             cache_key = (ticket_id, version)
             cached = self._artifact_cache.get(cache_key)
             if cached is not None:
@@ -449,18 +507,19 @@ class ResultStore:
                 return cached
 
         try:
-            artifact = pd.read_feather(ticket.artifact_path)
+            artifact = _read_feather(ticket.artifact_path, arrow_strings=arrow_strings)
+            size = _frame_bytes(artifact)
         except Exception as exc:  # pylint: disable=broad-except
-            with self._lock, self._state_lock():
+            with self._locked():
                 current = self._get_ticket_locked(ticket_id)
                 if current is not None:
                     self._delete_ticket_locked(ticket_id)
             raise ResultStoreNotFound("Ticket artifact not found or expired") from exc
 
-        with self._lock:
-            return self._cache_artifact_locked(ticket_id, version, artifact)
+        with self._locked(state=False):
+            return self._cache_artifact_locked(ticket_id, version, artifact, size=size)
 
-    def _load_partial_artifact(self, ticket: TicketMeta) -> pd.DataFrame:
+    def _load_partial_artifact(self, ticket: TicketMeta, *, arrow_strings: bool = False) -> pd.DataFrame:
         """Return the partial artifact DataFrame for a PARTIAL ticket.
 
         For n-gram tickets (running-aggregate model): reads ``current_aggregate.feather``
@@ -468,7 +527,7 @@ class ResultStore:
         For KWIC tickets (per-shard model): concatenates ``shard_*.feather`` files.
         """
         version = _artifact_version(ticket)
-        with self._lock:
+        with self._locked(state=False):
             cache_key = (ticket.ticket_id, version)
             cached = self._artifact_cache.get(cache_key)
             if cached is not None:
@@ -481,16 +540,17 @@ class ResultStore:
         agg_path = shard_dir / "current_aggregate.feather"
         if agg_path.exists():
             try:
-                merged = pd.read_feather(agg_path)
+                merged = _read_feather(agg_path, arrow_strings=arrow_strings)
             except FileNotFoundError:
                 # Raced with store_ready() renaming the file; re-fetch the ticket.
                 fresh = self.get_ticket(ticket.ticket_id)
                 if fresh is not None and fresh.status != TicketStatus.PARTIAL:
-                    return self.load_artifact(ticket.ticket_id)
+                    return self.load_artifact(ticket.ticket_id, arrow_strings=arrow_strings)
                 merged = pd.DataFrame(columns=["ngram", "window_count", "documents"])
             merged[TICKET_ROW_ID] = range(len(merged))
-            with self._lock:
-                return self._cache_artifact_locked(ticket.ticket_id, version, merged)
+            size = _frame_bytes(merged)
+            with self._locked(state=False):
+                return self._cache_artifact_locked(ticket.ticket_id, version, merged, size=size)
 
         shard_files = sorted(shard_dir.glob("shard_*.feather"))
         if not shard_files:
@@ -499,7 +559,7 @@ class ResultStore:
             return empty
 
         try:
-            dfs = [pd.read_feather(f) for f in shard_files]
+            dfs = [_read_feather(f, arrow_strings=arrow_strings) for f in shard_files]
         except FileNotFoundError:
             # A shard file disappeared between the glob and the read.
             # store_shards_ready() may have merged and removed the shard
@@ -507,16 +567,17 @@ class ResultStore:
             # if it is no longer PARTIAL the merged artifact is available.
             fresh = self.get_ticket(ticket.ticket_id)
             if fresh is not None and fresh.status != TicketStatus.PARTIAL:
-                return self.load_artifact(ticket.ticket_id)
+                return self.load_artifact(ticket.ticket_id, arrow_strings=arrow_strings)
             empty = pd.DataFrame()
             empty[TICKET_ROW_ID] = pd.Series(dtype="int64")
             return empty
 
         merged = pd.concat(dfs, ignore_index=True)
         merged[TICKET_ROW_ID] = range(len(merged))
+        size = _frame_bytes(merged)
 
-        with self._lock:
-            return self._cache_artifact_locked(ticket.ticket_id, version, merged)
+        with self._locked(state=False):
+            return self._cache_artifact_locked(ticket.ticket_id, version, merged, size=size)
 
     def get_sorted_positions(
         self,
@@ -525,12 +586,12 @@ class ResultStore:
         data: pd.DataFrame,
         sort_columns: Sequence[str],
         ascending: Sequence[bool],
-    ) -> tuple[int, ...]:
+    ) -> np.ndarray:
         # Positions are cached under the version of the cached artifact that *is* `data`, so a
         # caller never gets positions computed from another snapshot of the same ticket, such as
         # a partial result with the same row count. Data that is not in the artifact cache gets
         # its positions computed but not cached. Dropping a cached artifact drops its positions.
-        with self._lock:
+        with self._locked(state=False):
             version = next(
                 (
                     key[1]
@@ -546,9 +607,11 @@ class ResultStore:
                     self._sorted_positions_cache.move_to_end(cache_key)
                     return cached
 
+        start = time.perf_counter()
         positions = self._build_sorted_positions(data, sort_columns=sort_columns, ascending=ascending)
+        _add_timing("sort", time.perf_counter() - start)
         if cache_key is not None:
-            with self._lock:
+            with self._locked(state=False):
                 # The sort runs outside the lock; cache the positions only if `data` is still
                 # the frame cached for this version.
                 if self._artifact_cache.get((ticket_id, version)) is data:
@@ -576,7 +639,7 @@ class ResultStore:
         df_to_save.to_feather(partial_path, compression="lz4")
         artifact_bytes = partial_path.stat().st_size
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -636,7 +699,7 @@ class ResultStore:
         shard_dir = self._shard_dir(ticket_id)
         shard_dir.mkdir(parents=True, exist_ok=True)
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -685,7 +748,7 @@ class ResultStore:
         df_to_save.to_feather(tmp_path, compression="lz4")
         tmp_path.replace(shard_path)
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -738,7 +801,7 @@ class ResultStore:
         merged_to_save.to_feather(tmp_path, compression="lz4")
         artifact_bytes = tmp_path.stat().st_size
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -814,7 +877,7 @@ class ResultStore:
         df.to_feather(tmp_path, compression="lz4")
         tmp_path.replace(agg_path)
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -851,7 +914,7 @@ class ResultStore:
         if self.ticket_state_store is None:
             return self.require_ticket(ticket_id)
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
@@ -875,7 +938,7 @@ class ResultStore:
             return replace(updated)
 
     def store_error(self, ticket_id: str, *, message: str) -> TicketMeta:
-        with self._lock, self._state_lock():
+        with self._locked():
             ticket = self._get_ticket_locked(ticket_id)
             if ticket is None:
                 raise ResultStoreNotFound("Ticket not found or expired")
@@ -889,7 +952,7 @@ class ResultStore:
             return replace(updated)
 
     def cleanup_expired(self) -> None:
-        with self._lock, self._state_lock():
+        with self._locked():
             tickets = self._list_tickets_locked()
             if not tickets:
                 return
@@ -903,7 +966,9 @@ class ResultStore:
         with contextlib.suppress(asyncio.CancelledError):
             while True:
                 await asyncio.sleep(self.cleanup_interval_seconds)
-                self.cleanup_expired()
+                # The cleanup waits for the store locks; run it off the event loop so that waiting
+                # does not stop every other request.
+                await asyncio.to_thread(self.cleanup_expired)
 
     def _artifact_path(self, ticket_id: str) -> Path:
         return self.root_dir / f"{ticket_id}{self.ARTIFACT_SUFFIX}"
@@ -945,7 +1010,7 @@ class ResultStore:
 
         artifact_bytes = artifact_path.stat().st_size
 
-        with self._lock, self._state_lock():
+        with self._locked():
             self._ensure_started_locked()
             ticket = self._get_ticket_locked(archive_ticket_id)
             if ticket is None:
@@ -1092,9 +1157,18 @@ class ResultStore:
         *,
         sort_columns: Sequence[str],
         ascending: Sequence[bool],
-    ) -> tuple[int, ...]:
-        sorted_frame = data.sort_values(by=list(sort_columns), ascending=list(ascending), kind="mergesort")
-        return tuple(int(index) for index in sorted_frame.index.to_list())
+    ) -> np.ndarray:
+        """Return the row positions of *data* in sort order, as a read-only integer array.
+
+        Only the sort columns are sorted, so the other columns are not copied. Assumes *data* has
+        a default index, so index labels are positions.
+        """
+        sorted_keys = data[list(sort_columns)].sort_values(
+            by=list(sort_columns), ascending=list(ascending), kind="mergesort"
+        )
+        positions = sorted_keys.index.to_numpy(dtype=np.int64)
+        positions.flags.writeable = False
+        return positions
 
     def _invalidate_ticket_cache_locked(self, ticket_id: str) -> None:
         artifact_keys = [k for k in self._artifact_cache if k[0] == ticket_id]
@@ -1104,7 +1178,9 @@ class ResultStore:
         for k in sorted_keys:
             self._sorted_positions_cache.pop(k, None)
 
-    def _cache_artifact_locked(self, ticket_id: str, version: str, artifact: pd.DataFrame) -> pd.DataFrame:
+    def _cache_artifact_locked(
+        self, ticket_id: str, version: str, artifact: pd.DataFrame, *, size: int | None = None
+    ) -> pd.DataFrame:
         """Cache an artifact version, bounded by entry count and by total memory, and return the
         frame callers must use for that version.
 
@@ -1125,7 +1201,8 @@ class ResultStore:
             return artifact
         for key in [k for k in self._artifact_cache if k[0] == ticket_id]:
             self._drop_cached_artifact_locked(key)
-        size = int(artifact.memory_usage(deep=True).sum())
+        if size is None:
+            size = _frame_bytes(artifact)
         if size > self.artifact_cache_max_bytes:
             return artifact
         self._artifact_cache[cache_key] = artifact
@@ -1150,7 +1227,7 @@ class ResultStore:
     def _cache_sorted_positions_locked(
         self,
         cache_key: tuple[str, str, tuple[str, ...], tuple[bool, ...]],
-        positions: tuple[int, ...],
+        positions: np.ndarray,
     ) -> None:
         if self.sorted_positions_cache_max_entries <= 0:
             return
@@ -1192,6 +1269,20 @@ class ResultStore:
         self.ticket_state_store.delete_ticket(ticket_id)
         self.ticket_state_store.delete_shard_progress(ticket_id)
         self.ticket_state_store.delete_aggregate_version(ticket_id)
+
+    @contextlib.contextmanager
+    def _locked(self, *, state: bool = True) -> Iterator[None]:
+        """Hold the in-process lock and, with *state*, the shared state lock, recording the wait."""
+        start = time.perf_counter()
+        with self._lock:
+            acquired = time.perf_counter()
+            _add_timing("lock_wait", acquired - start)
+            if not state:
+                yield
+                return
+            with self._state_lock():
+                _add_timing("state_lock_wait", time.perf_counter() - acquired)
+                yield
 
     def _state_lock(self):
         if self.ticket_state_store is None:

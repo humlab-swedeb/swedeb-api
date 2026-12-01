@@ -153,7 +153,7 @@ The bootstrap corpus has one Feather file per protocol, a `speech_lookup.feather
 
 Under `cache.root_dir`, final query artifacts use `<ticket_id>.feather`, partial artifacts live in a ticket directory, and exports go under `archives/`. Redis holds Celery messages and small task results. `TicketStateStore` holds ticket metadata, including progress and capacity counters; when its URL is unset and Celery is enabled, it defaults to the Celery result backend. DataFrames, text, and archive files stay off Redis.
 
-`ResultStore` expires tickets and enforces pending-job and artifact capacity limits. Normal touches extend a short TTL up to the absolute lifetime cap. Copied-link retention can extend beyond that cap.
+`ResultStore` expires tickets and enforces pending-job and artifact capacity limits. Normal touches extend a short TTL up to the absolute lifetime cap. Copied-link retention can extend beyond that cap. Lookups treat an expired ticket as missing; a periodic cleanup, run in a worker thread so that waiting for the store locks never blocks the event loop, deletes it and its files.
 
 ## Cross-Cutting Concerns
 
@@ -171,7 +171,7 @@ Loguru records query, shard, storage, and worker failures. Ticket IDs in job log
 
 ### Performance
 
-The runtime reuses corpus loaders, reads precomputed metadata, and batches speech access by protocol. The KWIC-only worker warms a slim speech index; the n-gram-only worker does not preload a corpus loader. For paging, `ResultStore` bounds its in-process caches and reuses sorted row positions only with the cached DataFrame snapshot that produced them.
+The runtime reuses corpus loaders, reads precomputed metadata, and batches speech access by protocol. The KWIC-only worker warms a slim speech index; the n-gram-only worker does not preload a corpus loader. For paging, `ResultStore` bounds its in-process caches and reuses sorted row positions only with the cached DataFrame snapshot that produced them. N-gram results are read with Arrow-backed string columns, so reading, sizing and freeing multi-million-row results does not create or touch one Python object per value. N-gram status and page requests slower than 5 s are logged with the time spent waiting for locks, reading and sorting.
 
 ### Security and access model
 
