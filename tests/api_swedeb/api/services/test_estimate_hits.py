@@ -52,13 +52,6 @@ def _make_loader(corpus=None) -> MagicMock:
     return loader
 
 
-def _make_filtered_corpus(rows: list[int]) -> MagicMock:
-    """Return a mock corpus that looks like the result of corpus.filter(...) with only the given rows."""
-    sub_matrix = MATRIX[rows, :]
-    sub_doc_index = DOCUMENT_INDEX.iloc[rows].copy().reset_index(drop=True)
-    return _make_corpus(matrix=sub_matrix, doc_index=sub_doc_index)
-
-
 # ---------------------------------------------------------------------------
 # Tests — no filters
 # ---------------------------------------------------------------------------
@@ -147,43 +140,16 @@ class TestEstimateHitsYearFilter:
 
 
 # ---------------------------------------------------------------------------
-# Tests — column filters (party_id, gender_id) via corpus.filter()
+# Tests — column filters (party_id, gender_id)
 # ---------------------------------------------------------------------------
 
 
 class TestEstimateHitsColumnFilters:
-    def _service_with_filter_side_effect(self):
-        """Return a service whose corpus.filter returns only party_id=1 rows (0,1)."""
-        base_corpus = _make_corpus()
-        filtered_corpus = _make_filtered_corpus([0, 1])
-
-        base_corpus.filter = MagicMock(return_value=filtered_corpus)
-
-        loader = MagicMock()
-        loader.vectorized_corpus = base_corpus
-        return WordTrendsService(loader=loader)
-
-    def test_column_filter_delegates_to_corpus_filter(self):
-        service: WordTrendsService = self._service_with_filter_side_effect()
-        opts: dict[str, list[int]] = {"party_id": [1]}
-        # After filter → rows 0,1 → klimat = 2+0 = 2
-        result: int | None = service.estimate_hits("klimat", opts)
-        assert result == 2
-        service._loader.vectorized_corpus.filter.assert_called_once()  # type: ignore[attr-defined]
+    def test_column_filter_selects_nonconsecutive_matrix_rows(self):
+        service = WordTrendsService(loader=_make_loader())
+        assert service.estimate_hits("klimat", {"gender_id": [1]}) == 3
 
     def test_year_and_column_filter_combined(self):
-        """Year filter applied after corpus.filter reduces rows further."""
-        service: WordTrendsService = self._service_with_filter_side_effect()
-        # party_id filter → rows 0,1 (years 1990, 2000)
-        # then year 1990–1990 → row 0 only → klimat = 2
-        opts: dict[str, object] = {"party_id": [1], "year": {"low": 1990, "high": 1990}}
-        result: int | None = service.estimate_hits("klimat", opts)
-        assert result == 2
-
-    def test_no_column_filter_does_not_call_corpus_filter(self):
-        corpus = _make_corpus()
-        corpus.filter = MagicMock()
-        loader = MagicMock(vectorized_corpus=corpus)
-        service = WordTrendsService(loader=loader)
-        service.estimate_hits("klimat")
-        corpus.filter.assert_not_called()
+        service = WordTrendsService(loader=_make_loader())
+        opts = {"gender_id": [1], "year": {"low": 2000, "high": 2010}}
+        assert service.estimate_hits("klimat", opts) == 1

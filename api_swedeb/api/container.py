@@ -80,18 +80,19 @@ class AppContainer:
     def build(cls) -> AppContainer:
         """Construct the default app-scoped service graph."""
         corpus_loader = CorpusLoader()
+        word_trends_service = WordTrendsService(corpus_loader)
         container = cls(
             corpus_loader=corpus_loader,
             metadata_service=MetadataService(corpus_loader),
-            word_trends_service=WordTrendsService(corpus_loader),
+            word_trends_service=word_trends_service,
             ngrams_service=NGramsService(),
-            ngrams_ticket_service=NGramsTicketService(),
+            ngrams_ticket_service=NGramsTicketService(word_trends_service),
             ngrams_archive_service=NGramsArchiveService(),
             ngram_speeches_archive_service=NGramSpeechesArchiveService(),
             search_service=SearchService(corpus_loader),
             speeches_ticket_service=SpeechesTicketService(),
             kwic_service=KWICService(corpus_loader),
-            kwic_ticket_service=KWICTicketService(),
+            kwic_ticket_service=KWICTicketService(word_trends_service),
             kwic_archive_service=KWICArchiveService(),
             word_trend_speeches_ticket_service=WordTrendSpeechesTicketService(),
             download_service=DownloadService(),
