@@ -67,7 +67,10 @@ class NGramsTicketSortBy(str, Enum):
 class NGramsPageItem(BaseModel):
     ngram: str
     count: int
-    documents: list[str]
+    document_count: int = Field(description="Number of speeches the n-gram occurs in")
+    documents: list[str] = Field(
+        description="IDs of the speeches the n-gram occurs in; empty when the page is requested with include_documents=false"
+    )
 
 
 class NGramsPage(BaseModel):
