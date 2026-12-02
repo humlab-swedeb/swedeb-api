@@ -19,9 +19,9 @@ The containment work stops one N-gram ticket from blocking KWIC, and it is deplo
 
 Recommendation:
 
-1. Measure where the time goes, starting with targeted profiling of the N-gram path. Record per-query costs service-wide only once a narrower design is agreed.
-2. Admit queries by estimated cost, and send them to cheap or expensive execution accordingly.
-3. Reuse results for identical queries.
+1. Measure where the time goes, starting with targeted profiling of the N-gram path, now a separate proposal, [Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md). Record per-query costs service-wide only once a narrower design is agreed.
+2. Admit queries by estimated cost, and send them to cheap or expensive execution accordingly. This is now a separate proposal, [Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md).
+3. Share one computation between identical queries submitted close together, such as a user resubmitting or a class searching for the same word.
 4. Set one CPU and process budget for the host.
 5. Choose the N-gram execution method from measurements, starting with the remaining costs of the current pandas path.
 6. Run the production execution path in development and tests.
@@ -45,7 +45,7 @@ These facts were verified against the code at commit `28fb750`, unless they are 
 
 Cost grows with hit count, and again with shard count. For frequent words the result is the same every time, but it is computed again for every request.
 
-**No result reuse.** `ResultStore.create_ticket` creates a new ticket for every submission. Nothing looks up an existing ready, or still running, ticket for the same query and corpus version. Two users who search for the same word each pay the full cost.
+**No result reuse.** `ResultStore.create_ticket` creates a new ticket for every submission. Nothing looks up an existing ready, or still running, ticket for the same query and corpus version. A user who submits the same search twice, or a class that searches for the same word, pays the full cost each time.
 
 **No overall resource budget.** Parallelism is configured at three independent levels:
 
@@ -73,8 +73,7 @@ For `och` (width 3, all years, 8,444,696 n-grams) on production, the ticket took
 
 ## Scope
 
-- Profiling the N-gram path and recording per-query cost.
-- Cost-based admission and routing.
+- Recording per-query cost.
 - Reuse of identical query results, and sharing of identical queries that are still running.
 - One host resource budget for API, KWIC, N-gram and default workers.
 - Choosing the N-gram execution method.
@@ -88,7 +87,9 @@ For `och` (width 3, all years, 8,444,696 n-grams) on production, the ticket took
 - Multi-container scaling, which is covered by [the multi-container proposal](../future/MULTIUSER_PHASE3_MULTI_CONTAINER_SCALING.md).
 - Replacing Celery, Redis or CWB.
 - Changing how ticket state is stored. Using Redis, feather files and the Celery result backend together is a cost, but a separate decision.
-- Frontend redesign beyond showing admission responses.
+- Profiling scripts for the critical paths, proposed separately in [Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md).
+- Cost-based admission and routing, proposed separately in [Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md).
+- Frontend redesign.
 
 ## Proposed Design
 
@@ -105,26 +106,30 @@ When each KWIC and N-gram ticket finishes, write one structured record containin
 
 Store the records so they can be aggregated, for example as JSON log lines or a Redis stream. Choose the destination during planning.
 
-**Status: on hold.** A draft implementation is in [#453](https://github.com/humlab-swedeb/swedeb-api/pull/453) for [#452](https://github.com/humlab-swedeb/swedeb-api/issues/452). It touches 21 files across both tools and is not merged: it collects broadly before we know which numbers decide anything. Targeted profiling of the N-gram path (section 5) comes first. Revisit the records afterwards, limited to the fields that the admission thresholds (section 2) and the scheduler decision (section 7) need. The N-gram worker already logs shard count, process count and elapsed time per ticket, and the API logs n-gram status and page requests slower than 5 s.
+**Status: on hold.** A draft implementation is in [#453](https://github.com/humlab-swedeb/swedeb-api/pull/453) for [#452](https://github.com/humlab-swedeb/swedeb-api/issues/452). It touches 21 files across both tools and is not merged: it collects broadly before we know which numbers decide anything. Targeted profiling of the N-gram path ([Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md)) comes first. Revisit the records afterwards, limited to the fields that the admission thresholds ([Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md)) and the scheduler decision (section 7) need. The N-gram worker already logs shard count, process count and elapsed time per ticket, and the API logs n-gram status and page requests slower than 5 s.
 
 ### 2. Cost-based admission and routing
 
-Use the existing DTM estimate at submit time to place each query in a cost class:
-
-- **cheap**: run on demand as now;
-- **expensive**: run on demand on a bounded expensive lane;
-- **too expensive**: reject with a client error that explains how to narrow the query.
-
-Set the class thresholds from measured costs. The estimate counts single tokens only, so phrase queries need a rule, for example the rarest token as an upper bound. A single submit-time hit limit was deferred to [#451](https://github.com/humlab-swedeb/swedeb-api/issues/451); this design would replace it with classes. Rejecting queries that users can run today is a last resort, after execution improvements.
+Moved to its own proposal, [Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md), which also describes a bounded expensive lane for N-gram queries and replaces the single hit limit deferred to [#451](https://github.com/humlab-swedeb/swedeb-api/issues/451).
 
 ### 3. Result reuse
 
-Give each query a key: tool, normalized request, filters and corpus version.
+Two unrelated users rarely search for the same n-gram within the same few minutes, so a long-lived result cache is not worth its cost. Reuse targets two scenarios where identical searches arrive close together:
 
-- If a ready ticket with the same key exists, serve its artifact. Do not compute again.
-- If a ticket with the same key is still pending, attach the new request to it instead of starting a second computation.
+1. **The same user resubmits.** The search seems stuck or fails in the browser, so the user submits it again or reloads the page, which loses the ticket ID. Every resubmission starts another full computation behind the first, and both now compete for the same worker. The production log of 2026-12-01 shows two N-gram tickets with the same row count (3,200) submitted 9 s apart from one client, most likely the same search twice.
+2. **A class searches together.** A teacher asks a class to search for the same word, for example `och`. Twenty identical expensive tickets arrive within a minute or two and queue behind each other.
 
-This needs a key-to-ticket index in the shared ticket state and a rule for how long reused artifacts live. The current ticket TTL rules, including `max_absolute_lifetime_seconds: 3600`, set the starting point.
+In both, the identical search is still running or has just finished. So reuse only needs to cover tickets that still exist:
+
+- Give each query a key: tool, normalized request, filters, and corpus and metadata versions.
+- If a pending or partial ticket with the same key exists, return that ticket instead of starting a second computation. The client polls and pages it as usual.
+- If a ready ticket with the same key exists, return it. Do not compute again.
+
+For the first scenario, the frontend could also keep the ticket ID across a reload, for example in the URL. That helps, but it does not cover a second tab or a resubmitted search, so the server-side key is still needed.
+
+This needs a key-to-ticket index in the shared ticket state, removed when the ticket expires. Reuse adds no lifetime of its own: a shared ticket lives under the current TTL rules, and each client's page requests extend it as they do now, up to `max_absolute_lifetime_seconds: 3600`.
+
+Sharing also protects the expensive lane in [Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md): a class searching for `och` becomes one pending ticket instead of twenty. Shared tickets must not be cancelled or deleted on one client's behalf while others use them.
 
 ### 4. Host resource budget
 
@@ -138,7 +143,7 @@ Run a time-boxed spike that compares the options on the production corpus. The s
 - **B. Precomputed N-gram tables.** Rejected; see [Alternatives Considered](#precomputed-n-gram-tables-option-b).
 - **C. Native CWB counting.** Count N-grams with `cwb-scan-corpus` (included in CWB 3.5) instead of dumping concordances into pandas. Its cost is one full corpus scan per keyword offset, whatever the word's frequency. See the results below.
 
-- **D. A closer look at `cwb-ccc`.** `query_keyword_windows` gets its windows through `ccc`'s CQP query and concordance, which writes results to disk and builds them as pandas frames before any counting starts. Profile that path for a frequent word. If formatting or transfer dominates, call CQP or the CWB tools more directly for the columns the n-gram path needs.
+- **D. A closer look at `cwb-ccc`.** `query_keyword_windows` gets its windows through `ccc`'s CQP query and concordance, which writes results to disk and builds them as pandas frames before any counting starts. Profile that path for a frequent word ([Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md)). If formatting or transfer dominates, call CQP or the CWB tools more directly for the columns the n-gram path needs.
 - **E. Counting and merging in Polars.** Polars runs group-bys and joins in parallel native code and could replace the pandas aggregation in the children and the merge in the parent. It is a larger change and a new dependency. Consider it once profiling shows that pandas work, not CQP, dominates the remaining cost.
 
 Recommendation: finish A, guided by profiling, because it is cheap and bounds the worst cost of the current code. Profile the `ccc` path (D) before deciding where to go next. Adopt C or E only if measurements show that it fits memory limits and returns the same results as the current code for a reference query set. They are alternatives, not combined.
@@ -171,7 +176,7 @@ In 9 of the 10 cases, every n-gram, count and document set was identical. In the
 
 **Two semantic points carry over.**
 
-- `ccc` does not break the context at speech boundaries, so the current n-grams can cross from one speech into the next. The scan reproduces this by running without `-w speech`. With `-w speech`, it would keep each n-gram within one speech, if that change is wanted.
+- `ccc` does not break the context at speech boundaries, so the current n-grams can cross from one speech into the next. The scan reproduces this by running without `-w speech`. With `-w speech`, it would keep each n-gram within one speech, if that change is wanted. Since #475 the current code keeps n-grams within one speech, so a scan would need `-w speech` to match it.
 - The year filter (`?year_year` constraint) and the party and gender filters (`?speech_*` constraints) gave the same results as CQP's criteria.
 
 **Frequent word (`och`, n=2, sliding, no filters).** This is the case option C is meant for. The query has 20.8 million keyword windows and gives 683,845 n-grams.
@@ -211,7 +216,7 @@ The result was identical to the single-process result.
 
 On this evidence, option C should not be pursued for now. Option A should start with the merge: collect the shard results and merge them once, or merge them in a tree, instead of merging every shard into the whole running aggregate. Write partial aggregates less often. These two changes address 91 % of the measured multiprocess time. Both have since been done in part (#417, #464).
 
-KWIC stays on on-demand CQP. It returns individual hits, which do not need aggregating and are already paged. Admission and reuse cover its expensive cases.
+KWIC stays on on-demand CQP. It returns individual hits, which do not need aggregating and are already paged. Reuse and [Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md) cover its expensive cases.
 
 ### 6. One execution path
 
@@ -257,15 +262,14 @@ Rejected, because the tables would be about as large as the corpus for every wid
 - **Little to aggregate.** From width 3 on, 96–99 % of the n-grams in a speech occur once in it, so a table holds about one row per token.
 - **Size.** Uncompressed and for `word` only, one width needs about 12 GB at width 3 and 35 GB at width 5: the rows, the n-gram strings, and a keyword index that lists each n-gram under each of its words for sliding mode. The UI accepts widths 1 to 20, which comes to roughly 0.5–1 TB, twice that with `lemma`, rebuilt for every corpus release.
 - **No gain for the expensive case.** CWB already finds a word's positions directly. For a frequent word the cost is the size of the result, which precomputing does not shrink: `och` at width 3 is still 8.4 million n-grams to merge and page.
-- **Changed results.** Per-speech tables would stop n-grams from crossing speech boundaries, which the current code allows (open question 6).
+- **Speech boundaries.** Per-speech tables would keep n-grams within one speech, which since #475 the current code also does.
 
 A narrower variant, limited to the most frequent words at widths 2 and 3, would be on the order of the corpus rather than many times it (about 60 million rows for `och` at width 3). It is close to result reuse (section 3) keyed so that metadata filters still work, and should be considered as part of that if reuse alone is not enough.
 
 ## Risks And Tradeoffs
 
-- Cost classes reject or delay some queries that succeed today. Users need a clear message and a way to narrow the query.
-- Result reuse adds cache invalidation rules. Keys must include the corpus and metadata versions.
-- Option C scans the whole corpus for every query, so it costs tens of seconds to minutes even for rare words. It only pays off for frequent words, and it needs routing by cost class. For frequent words, the per-speech output can be millions of rows, so the `documents` lists in the API result may cost more than the counting does.
+- Result reuse adds a key-to-ticket index that must stay in step with ticket expiry. Keys must include the corpus and metadata versions, and two requests must only share a key when their results would be identical.
+- Option C scans the whole corpus for every query, so it costs tens of seconds to minutes even for rare words. It only pays off for frequent words, and it needs routing by cost ([Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md)). For frequent words, the per-speech output can be millions of rows, so the `documents` lists in the API result may cost more than the counting does.
 - Removing the single-process path makes local development need either Celery or the in-process executor, which is a small setup cost.
 - A fair scheduler adds coordination complexity. Concurrent shard completions must not corrupt or lose aggregate updates.
 - CQP calls must not share a `cwb-ccc` data directory across threads or processes. `ccc` caches results in a `shelve` (dbm) file in the corpus `data_dir`, and dbm files do not support concurrent writers. Pool children get their own directory; the deprecated endpoints still use the shared one and stay `async def` for that reason. Any new CQP path (options D and E, a scheduler) must keep this rule.
@@ -274,56 +278,51 @@ A narrower variant, limited to the most frequent words at widths 2 and 3, would 
 ## Testing And Validation
 
 - Cost records exist for every finished, failed and rejected ticket, and contain the listed fields.
-- Admission tests: queries just below and above each threshold land in the expected class. Phrase queries follow the agreed rule.
-- Reuse tests: a second identical query returns the first ticket's result without running a new computation. A query submitted while an identical one runs attaches to it.
+- Reuse tests: a query submitted while an identical one runs gets the running ticket; one submitted after it finished, while the ticket still exists, gets the ready ticket; neither starts a computation. After the ticket expires, the same query starts a new one. Queries that differ in any filter or in width get separate tickets.
 - Budget tests: startup fails when the configured concurrency and pool sizes add up to more than the budget.
 - Results under any new N-gram method match the current code for a reference query set that covers widths, modes, filters and frequent and rare words.
 - The test suite runs the multiprocess N-gram and KWIC paths.
 - A load test with a recorded query mix shows bounded CPU and process use, and acceptable KWIC latency, while expensive N-gram queries run.
-- A profiling run of the N-gram ticket path on the production corpus reports time per stage (CQP and concordance, counting in the children, merging and writing in the parent, final merge), timed in the children so that waiting for the parent is not counted as computation.
 - For a scheduler, submit several N-gram tickets, one of them deliberately slow, and check bounded resource use and progress for the others.
 
 ## Acceptance Criteria
 
 - `P-AC-1`: Every KWIC and N-gram ticket produces one cost record with the fields agreed when the records are taken off hold.
-- `P-AC-2`: Queries are assigned a cost class at submit time, and too-expensive queries are rejected with a client error before any computation starts.
+- `P-AC-2`: Moved to [Cost-Based Admission and Routing](../QUERY_COST_ADMISSION.md).
 - `P-AC-3`: An identical query, by key, returns an existing ready result or attaches to a pending one, without starting a second computation.
 - `P-AC-4`: Worker concurrency and pool sizes are derived from one budget setting, and startup fails when they exceed it.
 - `P-AC-5`: The N-gram execution method is chosen from the spike, using measured query time and peak memory, and returns the same results as the current code for the reference query set.
 - `P-AC-6`: Development and tests run the same multiprocess execution path as production, and the test suite covers it.
 - `P-AC-7`: Under the recorded query mix, KWIC latency and host CPU and process use stay within targets set in planning, while expensive N-gram queries run.
-- `P-AC-8`: A profiling record for a reference set of N-gram queries, including `och` at width 3, gives the time per stage of the ticket path and peak memory for the worker and its children, and names the stage to change next.
+- `P-AC-8`: Moved to [Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md).
 - `P-AC-9`: N-gram queue wait, task duration, CPU, memory and process counts are recorded under representative load, and a scheduler decision is recorded with those measurements. If a scheduler is approved, it bounds global and per-ticket N-gram work, and other accepted N-gram tickets keep making progress while a large ticket runs.
 
 ## Planning Handoff
 
-- **Confirmed decisions:** targeted profiling comes first and service-wide cost records are on hold; the server performs admission using the DTM estimate; results are reused by query key; one host budget is configured; KWIC stays on on-demand CQP; option A is adopted and mostly delivered; C or E is adopted only after measurements; one execution path for all environments; the scheduler is decided from measured queue waits.
+- **Confirmed decisions:** targeted profiling ([Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md)) comes first and service-wide cost records are on hold; identical queries share a live ticket by query key; one host budget is configured; KWIC stays on on-demand CQP; option A is adopted and mostly delivered; C or E is adopted only after measurements; one execution path for all environments; the scheduler is decided from measured queue waits.
 - **Rejected for now:** scaling out as the fix; containment as the whole fix; precomputed N-gram tables (option B); merging #453 as it stands; raising Celery concurrency without counting child processes.
-- **Constraints to preserve:** result semantics and ticket API contracts, apart from new admission responses; the separation between offline builds in `workflows/` and runtime code; the corpus and metadata version rules in `config/config.yml`.
-- **Expected validation:** reference-query result parity for N-gram changes; a per-stage profiling record; reuse without recomputation; budget enforcement at startup; load test against a recorded query mix; measured queue waits before the scheduler decision.
+- **Constraints to preserve:** result semantics and ticket API contracts; the separation between offline builds in `workflows/` and runtime code; the corpus and metadata version rules in `config/config.yml`.
+- **Expected validation:** reference-query result parity for N-gram changes, with each change measured using the profiling scripts; reuse without recomputation; budget enforcement at startup; load test against a recorded query mix; measured queue waits before the scheduler decision.
 - **Open questions:** see Open Questions, each with the phase that must resolve it.
 
 ## Recommended Delivery Order
 
 1. Done: [containment](../done/NGRAM_KWIC_WORKER_ISOLATION/NGRAM_KWIC_WORKER_ISOLATION.md), and most of option A.
-2. Profile the N-gram ticket path, including the `ccc` concordance path (option D). Finish option A where the profile points, starting with [#463](https://github.com/humlab-swedeb/swedeb-api/issues/463).
+2. Profile the N-gram ticket path, including the `ccc` concordance path (option D), with the scripts from [Reusable Profiling Scripts for Critical Query Paths](../PROFILING_CRITICAL_PATHS.md). Finish option A where the profile points, starting with [#463](https://github.com/humlab-swedeb/swedeb-api/issues/463).
 3. One execution path and a worker-backed test.
 4. Result reuse and the host budget. Neither depends on the data.
 5. Measure N-gram queue waits under representative load, then decide on the scheduler.
 6. Narrowed cost records, if the admission thresholds or the scheduler decision need them.
-7. Cost classes, with thresholds set from measured costs.
-8. Option C or E, if measurements chose one.
+7. Option C or E, if measurements chose one.
 
 ## Open Questions
 
 1. Which fields do cost records need, where should they be stored, and how long should they be kept, given that they contain search terms? Resolve before step 6.
-2. What are the cost class thresholds, and what rule applies to phrase queries? Resolve from measured costs before step 7.
-3. How long should reused results live, and does reuse extend ticket lifetime? Resolve before step 4.
-4. How much memory does each pool child use for frequent and wide queries, and does that fit the production host? Resolve in the profiling in step 2.
-5. What KWIC latency and host-use targets apply under load? Resolve before the load test.
-6. Should n-grams stay able to cross speech boundaries, as the current code allows, or be limited to one speech? Should multi-word tokens such as `. . .` be kept whole? Resolve before any change that alters results.
-7. What query mix and submission rate represent production load? Resolve before step 5.
+2. How much memory does each pool child use for frequent and wide queries, and does that fit the production host? Resolve with the profiling in step 2.
+3. What KWIC latency and host-use targets apply under load? Resolve before the load test.
+4. Should multi-word tokens such as `. . .` be kept whole? Resolve before any change that alters results. (Whether n-grams may cross speech boundaries is decided: since #475 they stay within one speech.)
+5. What query mix and submission rate represent production load? Resolve before step 5.
 
 ## Final Recommendation
 
-Treat query cost as a design input, not something only measured after an incident. Containment is in place, so start by profiling the N-gram path and finishing the remaining parts of option A it points to. Keep #453 on hold until a narrower set of cost records is agreed. Let measurements decide on result reuse, cost classes, fair scheduling, and whether N-gram moves to native CWB counting or Polars.
+Treat query cost as a design input, not something only measured after an incident. Containment is in place, so start by profiling the N-gram path and finishing the remaining parts of option A it points to. Keep #453 on hold until a narrower set of cost records is agreed. Let measurements decide on result reuse, fair scheduling, and whether N-gram moves to native CWB counting or Polars.
