@@ -70,7 +70,7 @@ A full-size pool that is still alive fits the 889 PIDs of the first incident whe
 
 This analysis was written before the root cause was found, when an OOM-killed child was the leading hypothesis. The root cause does not need an OOM kill, but the numbers still matter for choosing `ngrams.num_processes`.
 
-A measurement on a development machine (32 CPUs, ample memory, 2026-11-28) made a hang the more likely explanation. The heaviest realistic query, `och` with n=2 over the full corpus, finished on the multiprocess path in 210 s with 32 processes, and 81 % of that time was the serial merge in the parent process. See [Query Execution Architecture](../QUERY_EXECUTION_ARCHITECTURE/QUERY_EXECUTION_ARCHITECTURE.md#option-c-first-results-2026-11-28).
+A measurement on a development machine (32 CPUs, ample memory, 2026-11-28) made a hang the more likely explanation. The heaviest realistic query, `och` with n=2 over the full corpus, finished on the multiprocess path in 210 s with 32 processes, and 81 % of that time was the serial merge in the parent process. See [Query Execution Architecture](../../QUERY_EXECUTION_ARCHITECTURE/QUERY_EXECUTION_ARCHITECTURE.md#option-c-first-results-2026-11-28).
 
 With no memory limit on the containers, only the host-wide OOM killer can stop a process for using too much memory. A heavy query can come close to that point: 32 children at 0.4–0.8 GB each, plus a parent holding several GB (9.2 GB peak in the measured run), plus up to 8 KWIC children, against about 36 GB available. Wider n-grams need more. How an OOM kill would play out depends on which process it hits:
 
