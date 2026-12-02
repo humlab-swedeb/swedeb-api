@@ -45,7 +45,7 @@ uv run python scripts/create_change_pr.py \
 - `--summary` defaults to the commit subject. Pass a real summary for anything larger than a one-line change.
 - Pass `--release-note` and `--upgrade-notes` only when the impact is known.
 - Pass each check actually run as `--validation`. Do not list checks that were not run.
-- The script has no `--closes` option. To link an issue, end `--summary` with `Closes #<n>`. Merging into `dev` does not close the issue, because the default branch is `main`; after the merge, close it yourself and name the pull request number.
+- The script has no `--closes` option. To link an issue, end `--summary` with `Closes #<n>`. Merging into `dev` does not close the issue, because the default branch is `main`; after the merge, close it yourself and name the pull request number. Do not mention this in the pull request body.
 
 ## Flags not to use in this repository
 
