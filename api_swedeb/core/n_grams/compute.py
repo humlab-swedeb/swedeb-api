@@ -6,6 +6,9 @@ from ccc import Corpus, SubCorpus
 
 from api_swedeb.core.cwb import to_cqp_exprs
 
+# Structural attribute that bounds the context of n-gram windows.
+SPEECH_S_ATTRIBUTE = "speech"
+
 # pylint: disable=redefined-outer-name
 
 
@@ -77,14 +80,19 @@ def query_keyword_windows(
     query_or_opts: str | dict[str, Any] | list[dict[str, Any]],
     context_size: int | tuple[int, int],
     p_show: Literal['word', 'lemma'],
+    full_context_only: bool = False,
 ) -> pd.DataFrame:
     """Get KWIC windows from a corpus with window counts and source document ids.
+
+    The context stops at the boundary of the keyword's speech, so a window never contains words
+    from another speech. Near a boundary the window is shorter than requested.
 
     Args:
         corpus (Corpus): a `cwb-ccc` corpus object
         query_or_opts (str|dict[str, Any]): CQO query or CQP query options (see utils/cwp.py to_cqp_exprs() for details
         n (int, optional): Size of n-grams.
         p_show (Literal['word', 'lemma'], optional): Target type to display. Defaults to "word".
+        full_context_only (bool, optional): Drop windows that a speech boundary cut short. Defaults to False.
 
     Returns:
         pd.DataFrame: windows matching the query with number of window and document ids
@@ -134,10 +142,17 @@ def query_keyword_windows(
     # context_size = 3
     # w_1 w_2 w_k w_3 w_4 => n-grams [(w_1, w_2, w_k), (w_2, w_k, w_3), (w_k, w_3, w_4)]
 
-    subcorpus: SubCorpus | str = (
-        corpus.query(cqp_query=query, context=context_size - n_words_in_query)
+    context_left, context_right = (
+        (context_size - n_words_in_query, context_size - n_words_in_query)
         if isinstance(context_size, int)
-        else corpus.query(cqp_query=query, context_left=context_size[0], context_right=context_size[1])
+        else context_size
+    )
+    subcorpus: SubCorpus | str = (
+        corpus.query(cqp_query=query, context=context_left, context_break=SPEECH_S_ATTRIBUTE)
+        if isinstance(context_size, int)
+        else corpus.query(
+            cqp_query=query, context_left=context_left, context_right=context_right, context_break=SPEECH_S_ATTRIBUTE
+        )
     )
 
     assert isinstance(subcorpus, SubCorpus)
@@ -148,7 +163,18 @@ def query_keyword_windows(
         s_show=['speech_id'],
         order="first",
         cut_off=None,  # type: ignore
-    ).reset_index(drop=True)
+    )
+
+    if full_context_only and len(windows) > 0:
+        # The dump holds each match's token range (match, matchend) and its context range
+        # (context, contextend); a window is complete when the context reaches the requested width.
+        bounds: pd.DataFrame = subcorpus.df[['context', 'contextend']].reindex(windows.index)
+        match: pd.Index = windows.index.get_level_values('match')
+        matchend: pd.Index = windows.index.get_level_values('matchend')
+        complete = (match - bounds['context'] == context_left) & (bounds['contextend'] - matchend == context_right)
+        windows = windows[complete.to_numpy()]
+
+    windows = windows.reset_index(drop=True)
 
     if len(windows) == 0:
         return pd.DataFrame(columns=['window', 'count', 'documents'])
@@ -196,7 +222,15 @@ def n_grams(
         else (n - n_words_in_query, 0) if mode.startswith('right') else n
     )
 
-    windows: pd.DataFrame = query_keyword_windows(corpus, query_or_opts, context_size=n_left_right, p_show=p_show)
+    # Aligned modes use the whole window as one n-gram, so a window cut short at a speech boundary
+    # would give a shorter n-gram; sliding mode takes the n-grams that fit.
+    windows: pd.DataFrame = query_keyword_windows(
+        corpus,
+        query_or_opts,
+        context_size=n_left_right,
+        p_show=p_show,
+        full_context_only=n_gram_mode == 'locked',
+    )
     n_grams: pd.DataFrame = compile_n_grams(windows, n=n, threshold=threshold, mode=n_gram_mode)
 
     return n_grams

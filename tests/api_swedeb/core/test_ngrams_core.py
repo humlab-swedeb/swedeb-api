@@ -251,7 +251,7 @@ def test_query_keyword_windows_returns_empty_grouped_frame():
 
     result: pd.DataFrame = ng.query_keyword_windows(corpus, query_or_opts="'missing'%c", context_size=3, p_show="word")
 
-    corpus.query.assert_called_once_with(cqp_query="'missing'%c", context=2)
+    corpus.query.assert_called_once_with(cqp_query="'missing'%c", context=2, context_break="speech")
     assert result.to_dict('list') == {'window': [], 'count': [], 'documents': []}
 
 
@@ -260,7 +260,7 @@ def test_query_keyword_windows_uses_enough_context_for_all_sliding_positions():
 
     ng.query_keyword_windows(corpus, query_or_opts="'focus'%c", context_size=3, p_show="word")
 
-    corpus.query.assert_called_once_with(cqp_query="'focus'%c", context=2)
+    corpus.query.assert_called_once_with(cqp_query="'focus'%c", context=2, context_break="speech")
 
 
 def test_query_keyword_windows_adjusts_context_for_multi_token_query():
@@ -270,7 +270,7 @@ def test_query_keyword_windows_adjusts_context_for_multi_token_query():
     with patch("api_swedeb.core.n_grams.compute.to_cqp_exprs", return_value='"focus"%c "word"%c'):
         ng.query_keyword_windows(corpus, query_or_opts=query_options, context_size=3, p_show="word")
 
-    corpus.query.assert_called_once_with(cqp_query='"focus"%c "word"%c', context=1)
+    corpus.query.assert_called_once_with(cqp_query='"focus"%c "word"%c', context=1, context_break="speech")
 
 
 def test_query_keyword_windows_compiles_options_and_uses_tuple_context():
@@ -286,7 +286,9 @@ def test_query_keyword_windows_compiles_options_and_uses_tuple_context():
         )
 
     to_cqp_exprs.assert_called_once_with(query_options, within="speech")
-    corpus.query.assert_called_once_with(cqp_query='[lemma="alpha"]', context_left=1, context_right=2)
+    corpus.query.assert_called_once_with(
+        cqp_query='[lemma="alpha"]', context_left=1, context_right=2, context_break="speech"
+    )
     subcorpus = corpus.query.return_value
     subcorpus.concordance.assert_called_once_with(
         form="simple",
@@ -374,6 +376,7 @@ def test_n_grams_translates_modes_to_context_and_compile_mode(mode, expected_con
         [{"target": "alpha"}, {"target": "beta"}],
         context_size=expected_context_size,
         p_show="word",
+        full_context_only=expected_compile_mode == "locked",
     )
     compile_n_grams.assert_called_once_with(windows, n=3, threshold=2, mode=expected_compile_mode)
     assert result is expected
@@ -384,7 +387,7 @@ def test_n_grams_width_three_sliding_returns_focus_in_all_positions():
 
     result = ng.n_grams(corpus, "'focus'%c", n=3, mode="sliding")
 
-    corpus.query.assert_called_once_with(cqp_query="'focus'%c", context=2)
+    corpus.query.assert_called_once_with(cqp_query="'focus'%c", context=2, context_break="speech")
     assert set(result.index) == {
         "left2 left1 focus",
         "left1 focus right1",

@@ -98,7 +98,7 @@ The app loads configuration and sets up CORS. Its lifespan configures Celery whe
 
 ### 3. Synchronous KWIC flow
 
-The deprecated synchronous route runs `KWICService` in the request. The service builds CQP options from the search and filters, queries CWB, and enriches concordance rows from the prebuilt speech index rather than decoding speaker metadata for every query.
+The deprecated synchronous route runs `KWICService` in the request. The service builds CQP options from the search and filters, queries CWB, and enriches concordance rows from the prebuilt speech index rather than decoding speaker metadata for every query. Both KWIC flows take the left and right context from the hit's own speech; near a speech boundary the context is shorter than requested.
 
 ### 4. Ticketed KWIC flow
 
@@ -137,7 +137,7 @@ At completion, the worker deduplicates and sorts the speech IDs and writes a new
 
 #### N-gram computation algorithm
 
-[compute.py](../api_swedeb/core/n_grams/compute.py) requests CWB concordance windows using either word forms or lemmas. It groups identical windows with their counts and speech IDs. Sliding mode counts contiguous sequences of the requested width in each window; left- and right-aligned modes keep the whole window and put the extra context on one side of the match. The result holds a count and the contributing speech IDs for each n-gram.
+[compute.py](../api_swedeb/core/n_grams/compute.py) requests CWB concordance windows using either word forms or lemmas. It groups identical windows with their counts and speech IDs. Windows end at the boundary of the match's speech, so an n-gram never combines words from two speeches. Sliding mode counts contiguous sequences of the requested width in each window, so a window cut short at a boundary yields fewer n-grams; left- and right-aligned modes keep the whole window, put the extra context on one side of the match, and drop windows cut short. The result holds a count and the contributing speech IDs for each n-gram.
 
 ## Data and Persistence Design
 

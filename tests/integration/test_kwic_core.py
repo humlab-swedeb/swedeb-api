@@ -830,3 +830,23 @@ def test_kwic_processing_modes(
 
     assert isinstance(result, pd.DataFrame)
     assert result.index.name == "speech_id"
+
+
+def test_kwic_left_context_stops_at_the_speech_boundary(corpus: ccc.Corpus):
+    """Speeches open with "Herr talman"; the left context must not reach into the previous speech."""
+    data: pd.DataFrame = execute_kwic_singleprocess(
+        corpus,
+        [{"prefix": None, "target": "word", "value": "talman", "criterias": None}],
+        words_before=2,
+        words_after=0,
+        p_show="word",
+        cut_off=None,
+    )
+    subcorpus = corpus.query(
+        cqp_query='[word="talman"%c] within speech', context_left=2, context_right=0, context_break=None
+    )
+    crossing = subcorpus.concordance(form="kwic", p_show=["word"], s_show=["speech_id"], order="first", cut_off=None)
+
+    assert len(data) == len(crossing)
+    assert (data["left_word"] == "Herr").sum() > 0
+    assert (data["left_word"] == ". Herr").sum() < (crossing["left_word"] == ". Herr").sum()

@@ -63,3 +63,49 @@ def test_n_grams(corpus: Corpus):
     assert len(data_right_aligned) > 0
     assert data_right_aligned.index.str.lower().str.endswith('information').all()
     assert (data_right_aligned.index.str.split().str.len() == 2).all()
+
+
+TALMAN_QUERY = '[word="talman"%c] within speech'
+
+
+def _windows_without_speech_boundary(corpus: Corpus, left: int) -> dict[str, int]:
+    """Window counts as CQP gives them when the context is not stopped at speech boundaries."""
+    subcorpus = corpus.query(cqp_query=TALMAN_QUERY, context_left=left, context_right=0, context_break=None)
+    lines = subcorpus.concordance(form="simple", p_show=["word"], s_show=["speech_id"], order="first", cut_off=None)
+    return lines["word"].value_counts().to_dict()
+
+
+def test_keyword_windows_stop_at_the_speech_boundary(corpus: Corpus):
+    """Speeches open with "Herr talman"; the previous speech's last token must not be prepended."""
+    windows = ng.query_keyword_windows(corpus, TALMAN_QUERY, context_size=(2, 0), p_show="word")
+    counts = dict(zip(windows["window"], windows["count"]))
+    crossing = _windows_without_speech_boundary(corpus, left=2)
+
+    assert sum(counts.values()) == sum(crossing.values())
+    assert counts["Herr talman"] > 0
+    assert counts[". Herr talman"] < crossing[". Herr talman"]
+
+
+def test_keyword_windows_full_context_only_drops_windows_cut_at_a_speech_boundary(corpus: Corpus):
+    windows = ng.query_keyword_windows(corpus, TALMAN_QUERY, context_size=(2, 0), p_show="word", full_context_only=True)
+    all_windows = ng.query_keyword_windows(corpus, TALMAN_QUERY, context_size=(2, 0), p_show="word")
+
+    assert len(windows) > 0
+    assert "Herr talman" not in set(windows["window"])
+    assert windows["count"].sum() < all_windows["count"].sum()
+
+
+def test_aligned_n_grams_never_shorter_than_the_width(corpus: Corpus):
+    result = ng.n_grams(corpus, TALMAN_QUERY, n=3, mode="right-aligned")
+
+    assert len(result) > 0
+    assert all(len(ngram.split()) >= 3 for ngram in result.index)
+    assert "Herr talman" not in result.index
+
+
+def test_sliding_n_grams_do_not_cross_speech_boundaries(corpus: Corpus):
+    result = ng.n_grams(corpus, TALMAN_QUERY, n=3, mode="sliding")
+    crossing = _windows_without_speech_boundary(corpus, left=2)
+
+    assert result.loc["Herr talman !", "window_count"] > 0
+    assert result.loc[". Herr talman", "window_count"] < crossing[". Herr talman"]
