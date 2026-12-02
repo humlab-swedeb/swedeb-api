@@ -47,7 +47,8 @@ def execute_kwic_singleprocess(
     if len(df_dump) == 0:
         return empty_kwic(p_show)
 
-    df_dump = corpus.dump2context(df_dump, words_before, words_after, context_break=None)
+    # Stop the left and right context at the boundary of the hit's speech.
+    df_dump = corpus.dump2context(df_dump, words_before, words_after, context_break="speech")
 
     conc = Concordance(corpus, df_dump)
     segments: pd.DataFrame = conc.lines(
