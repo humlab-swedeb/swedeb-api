@@ -112,7 +112,7 @@ Store the records so they can be aggregated, for example as JSON log lines or a 
 Use the existing DTM estimate at submit time to place each query in a cost class:
 
 - **cheap**: run on demand as now;
-- **expensive**: run on demand on a bounded expensive lane, or from precomputed data if option B below is adopted;
+- **expensive**: run on demand on a bounded expensive lane;
 - **too expensive**: reject with a client error that explains how to narrow the query.
 
 Set the class thresholds from measured costs. The estimate counts single tokens only, so phrase queries need a rule, for example the rarest token as an upper bound. A single submit-time hit limit was deferred to [#451](https://github.com/humlab-swedeb/swedeb-api/issues/451); this design would replace it with classes. Rejecting queries that users can run today is a last resort, after execution improvements.
@@ -132,16 +132,16 @@ Add one configuration section that splits the host's cores between the API, the 
 
 ### 5. N-gram execution method
 
-Run a time-boxed spike that compares the options on the production corpus. The spike must record size, build time and query time for each option.
+Run a time-boxed spike that compares the options on the production corpus. The spike must record query time and peak memory for each option.
 
 - **A. Optimized on-demand pandas.** Keep the CQP dump, but vectorize the n-gram split, merge the shards once at the end, and split shards by token volume rather than by equal numbers of years. Smallest change. Cost still grows with hit count. Largely delivered (see Delivered since `28fb750`); what remains is the parent-process cost in [#463](https://github.com/humlab-swedeb/swedeb-api/issues/463) and balancing shards by token volume instead of years.
-- **B. Precomputed N-gram tables.** Build N-gram counts with per-document or per-year breakdowns offline in `api_swedeb/workflows/`, the same way the DTM and bootstrap corpus are built. At query time, look up the keyword and filter by metadata. This would make most queries a lookup, but table size for the supported widths is unknown and could be very large.
+- **B. Precomputed N-gram tables.** Rejected; see [Alternatives Considered](#precomputed-n-gram-tables-option-b).
 - **C. Native CWB counting.** Count N-grams with `cwb-scan-corpus` (included in CWB 3.5) instead of dumping concordances into pandas. Its cost is one full corpus scan per keyword offset, whatever the word's frequency. See the results below.
 
 - **D. A closer look at `cwb-ccc`.** `query_keyword_windows` gets its windows through `ccc`'s CQP query and concordance, which writes results to disk and builds them as pandas frames before any counting starts. Profile that path for a frequent word. If formatting or transfer dominates, call CQP or the CWB tools more directly for the columns the n-gram path needs.
 - **E. Counting and merging in Polars.** Polars runs group-bys and joins in parallel native code and could replace the pandas aggregation in the children and the merge in the parent. It is a larger change and a new dependency. Consider it once profiling shows that pandas work, not CQP, dominates the remaining cost.
 
-Recommendation: finish A, guided by profiling, because it is cheap and bounds the worst cost of the current code. Profile the `ccc` path (D) before deciding where to go next. Adopt B, C or E only if measurements show that it fits storage, build-time and memory limits and returns the same results as the current code for a reference query set. They are alternatives, not combined.
+Recommendation: finish A, guided by profiling, because it is cheap and bounds the worst cost of the current code. Profile the `ccc` path (D) before deciding where to go next. Adopt C or E only if measurements show that it fits memory limits and returns the same results as the current code for a reference query set. They are alternatives, not combined.
 
 #### Option C: first results (2026-11-28)
 
@@ -239,15 +239,32 @@ More hosts or workers raise capacity, but expensive queries still cost the same 
 
 Worker limits and time limits stop one query from blocking others, but expensive queries then fail or wait instead of completing, and repeated queries still pay the full cost. Containment is necessary but not enough.
 
-### Precompute everything without measuring
+### Precomputed N-gram tables (option B)
 
-Committing to precomputed tables before the spike risks building a large offline pipeline for queries that turn out to be rare. The spike and cost records decide.
+Build N-gram counts with per-speech breakdowns offline in `api_swedeb/workflows/`, the same way the DTM and bootstrap corpus are built, and answer queries by looking up the keyword and filtering by metadata.
+
+Rejected, because the tables would be about as large as the corpus for every width supported. Estimate from a random 4 % sample of `v1.4.1` speeches (41,218 speeches, 19.8 million tokens, split into words and punctuation as an approximation of CWB tokens), scaled to the full 503 million tokens:
+
+| Width | Rows (n-gram, speech, count) | Rows per token | Distinct n-grams |
+|---|---|---|---|
+| 1 | ~232 M | 0.46 | ~2 M |
+| 2 | ~440 M | 0.87 | ~36 M |
+| 3 | ~485 M | 0.96 | ~152 M |
+| 5 | ~497 M | 0.99 | ~408 M |
+| 10 | ~494 M | 0.98 | about the row count |
+| 20 | ~483 M | 0.96 | about the row count |
+
+- **Little to aggregate.** From width 3 on, 96–99 % of the n-grams in a speech occur once in it, so a table holds about one row per token.
+- **Size.** Uncompressed and for `word` only, one width needs about 12 GB at width 3 and 35 GB at width 5: the rows, the n-gram strings, and a keyword index that lists each n-gram under each of its words for sliding mode. The UI accepts widths 1 to 20, which comes to roughly 0.5–1 TB, twice that with `lemma`, rebuilt for every corpus release.
+- **No gain for the expensive case.** CWB already finds a word's positions directly. For a frequent word the cost is the size of the result, which precomputing does not shrink: `och` at width 3 is still 8.4 million n-grams to merge and page.
+- **Changed results.** Per-speech tables would stop n-grams from crossing speech boundaries, which the current code allows (open question 6).
+
+A narrower variant, limited to the most frequent words at widths 2 and 3, would be on the order of the corpus rather than many times it (about 60 million rows for `och` at width 3). It is close to result reuse (section 3) keyed so that metadata filters still work, and should be considered as part of that if reuse alone is not enough.
 
 ## Risks And Tradeoffs
 
 - Cost classes reject or delay some queries that succeed today. Users need a clear message and a way to narrow the query.
 - Result reuse adds cache invalidation rules. Keys must include the corpus and metadata versions.
-- Option B adds an offline build step, storage, and version coupling with the corpus. Its tables must be rebuilt for every corpus release.
 - Option C scans the whole corpus for every query, so it costs tens of seconds to minutes even for rare words. It only pays off for frequent words, and it needs routing by cost class. For frequent words, the per-speech output can be millions of rows, so the `documents` lists in the API result may cost more than the counting does.
 - Removing the single-process path makes local development need either Celery or the in-process executor, which is a small setup cost.
 - A fair scheduler adds coordination complexity. Concurrent shard completions must not corrupt or lose aggregate updates.
@@ -272,7 +289,7 @@ Committing to precomputed tables before the spike risks building a large offline
 - `P-AC-2`: Queries are assigned a cost class at submit time, and too-expensive queries are rejected with a client error before any computation starts.
 - `P-AC-3`: An identical query, by key, returns an existing ready result or attaches to a pending one, without starting a second computation.
 - `P-AC-4`: Worker concurrency and pool sizes are derived from one budget setting, and startup fails when they exceed it.
-- `P-AC-5`: The N-gram execution method is chosen from the spike, using measured size, build time and query time, and returns the same results as the current code for the reference query set.
+- `P-AC-5`: The N-gram execution method is chosen from the spike, using measured query time and peak memory, and returns the same results as the current code for the reference query set.
 - `P-AC-6`: Development and tests run the same multiprocess execution path as production, and the test suite covers it.
 - `P-AC-7`: Under the recorded query mix, KWIC latency and host CPU and process use stay within targets set in planning, while expensive N-gram queries run.
 - `P-AC-8`: A profiling record for a reference set of N-gram queries, including `och` at width 3, gives the time per stage of the ticket path and peak memory for the worker and its children, and names the stage to change next.
@@ -280,8 +297,8 @@ Committing to precomputed tables before the spike risks building a large offline
 
 ## Planning Handoff
 
-- **Confirmed decisions:** targeted profiling comes first and service-wide cost records are on hold; the server performs admission using the DTM estimate; results are reused by query key; one host budget is configured; KWIC stays on on-demand CQP; option A is adopted and mostly delivered; B, C or E is adopted only after measurements; one execution path for all environments; the scheduler is decided from measured queue waits.
-- **Rejected for now:** scaling out as the fix; containment as the whole fix; precomputing without measurements; merging #453 as it stands; raising Celery concurrency without counting child processes.
+- **Confirmed decisions:** targeted profiling comes first and service-wide cost records are on hold; the server performs admission using the DTM estimate; results are reused by query key; one host budget is configured; KWIC stays on on-demand CQP; option A is adopted and mostly delivered; C or E is adopted only after measurements; one execution path for all environments; the scheduler is decided from measured queue waits.
+- **Rejected for now:** scaling out as the fix; containment as the whole fix; precomputed N-gram tables (option B); merging #453 as it stands; raising Celery concurrency without counting child processes.
 - **Constraints to preserve:** result semantics and ticket API contracts, apart from new admission responses; the separation between offline builds in `workflows/` and runtime code; the corpus and metadata version rules in `config/config.yml`.
 - **Expected validation:** reference-query result parity for N-gram changes; a per-stage profiling record; reuse without recomputation; budget enforcement at startup; load test against a recorded query mix; measured queue waits before the scheduler decision.
 - **Open questions:** see Open Questions, each with the phase that must resolve it.
@@ -295,19 +312,18 @@ Committing to precomputed tables before the spike risks building a large offline
 5. Measure N-gram queue waits under representative load, then decide on the scheduler.
 6. Narrowed cost records, if the admission thresholds or the scheduler decision need them.
 7. Cost classes, with thresholds set from measured costs.
-8. Option B, C or E, if measurements chose one.
+8. Option C or E, if measurements chose one.
 
 ## Open Questions
 
 1. Which fields do cost records need, where should they be stored, and how long should they be kept, given that they contain search terms? Resolve before step 6.
 2. What are the cost class thresholds, and what rule applies to phrase queries? Resolve from measured costs before step 7.
 3. How long should reused results live, and does reuse extend ticket lifetime? Resolve before step 4.
-4. Which N-gram widths and modes must precomputed data support, and what storage and build-time limits apply? Resolve before option B is measured.
-5. How much memory does each pool child use for frequent and wide queries, and does that fit the production host? Resolve in the profiling in step 2.
-6. What KWIC latency and host-use targets apply under load? Resolve before the load test.
-7. Should n-grams stay able to cross speech boundaries, as the current code allows, or be limited to one speech? Should multi-word tokens such as `. . .` be kept whole? Resolve before any change that alters results.
-8. What query mix and submission rate represent production load? Resolve before step 5.
+4. How much memory does each pool child use for frequent and wide queries, and does that fit the production host? Resolve in the profiling in step 2.
+5. What KWIC latency and host-use targets apply under load? Resolve before the load test.
+6. Should n-grams stay able to cross speech boundaries, as the current code allows, or be limited to one speech? Should multi-word tokens such as `. . .` be kept whole? Resolve before any change that alters results.
+7. What query mix and submission rate represent production load? Resolve before step 5.
 
 ## Final Recommendation
 
-Treat query cost as a design input, not something only measured after an incident. Containment is in place, so start by profiling the N-gram path and finishing the remaining parts of option A it points to. Keep #453 on hold until a narrower set of cost records is agreed. Let measurements decide on result reuse, cost classes, fair scheduling, and whether N-gram moves to precomputed data, native CWB counting or Polars.
+Treat query cost as a design input, not something only measured after an incident. Containment is in place, so start by profiling the N-gram path and finishing the remaining parts of option A it points to. Keep #453 on hold until a narrower set of cost records is agreed. Let measurements decide on result reuse, cost classes, fair scheduling, and whether N-gram moves to native CWB counting or Polars.
