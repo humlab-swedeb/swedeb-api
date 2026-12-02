@@ -153,6 +153,10 @@ The images have no container `HEALTHCHECK`, and the API defines no dedicated `/h
 
 Start with `make status`, `podman logs`, or `journalctl --user -u <service>`. Monitor queue depth, task errors, worker memory, and ticket-cache disk usage. Keep the worker journals long enough to investigate incidents. Alert thresholds, routing, and escalation: `TBD`.
 
+The API and query workers log a JSON payload with `"event": "query_cost"` for KWIC and N-gram outcomes. Keep these records under the existing service-log access and retention policy. To group repeated queries, set the same high-entropy secret in `observability.query_cost_fingerprint_key` in the API and worker deployment config. The fingerprint covers the normalized request and filters; without the key it is `null`. These records never contain raw search terms or filter values.
+
+The DTM estimate is approximate and is only attempted for single alphabetic terms. Actual hits count CQP matches before aggregation or output limits; result rows and bytes describe the final artifact. Shard time is measured in the child, and process count is the number of available shard worker slots (one for a single-process query). Missing measurements are `null`; a failure partway through may have no complete match count. Pending-capacity rejections are logged without a ticket ID. These are service logs, not an audit trail: a worker killed before it can log or a job that never reaches a worker may leave no terminal record.
+
 ## Backup, Recovery, and Incident Basics
 
 Redis uses append-only persistence on `redis_data` to survive restarts. That volume and the ticket cache contain transient job state, not the authoritative corpus. The standalone image backup is a local tag, not a backup of data or configuration. Backup schedules, restore sources, and recovery validation: `TBD`.

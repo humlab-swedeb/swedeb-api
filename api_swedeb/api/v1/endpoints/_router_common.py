@@ -11,6 +11,7 @@ from loguru import logger
 
 from api_swedeb.api.params import CommonQueryParams
 from api_swedeb.api.services.download_service import DownloadService
+from api_swedeb.api.services.query_cost import QueryCost
 from api_swedeb.api.services.result_store import (
     ResultStore,
     ResultStoreNotFound,
@@ -50,6 +51,7 @@ def _dispatch_celery_ticket(
     task_args: Sequence[Any],
     task_id: str,
     queue: str,
+    query_cost: QueryCost | None = None,
 ) -> None:
     from api_swedeb.celery_app import celery_app  # pylint: disable=import-outside-toplevel
 
@@ -61,6 +63,9 @@ def _dispatch_celery_ticket(
             queue=queue,
         )
     except Exception as exc:  # pylint: disable=broad-except
+        if query_cost is not None:
+            query_cost.read_submission(result_store)
+            query_cost.emit("error")
         logger.exception("Failed to dispatch Celery task {} for ticket {}", task_name, task_id)
         with suppress(ResultStoreNotFound):
             result_store.delete_ticket(task_id)

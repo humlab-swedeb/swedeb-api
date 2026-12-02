@@ -8,6 +8,7 @@ from ccc.concordances import Concordance
 from ccc.utils import preprocess_query
 
 from api_swedeb.core.cwb import CorpusCreateOpts, to_cqp_exprs
+from api_swedeb.core.query_work import record_match_count
 
 from .utility import empty_kwic
 
@@ -44,6 +45,7 @@ def execute_kwic_singleprocess(
         anchors=query_dict['anchors'],
     )
 
+    record_match_count(len(df_dump))
     if len(df_dump) == 0:
         return empty_kwic(p_show)
 

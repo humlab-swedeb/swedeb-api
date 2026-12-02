@@ -17,11 +17,17 @@ import pytest
 
 from api_swedeb.core import process_pool
 from api_swedeb.core.process_pool import ShardTimeoutError, run_shards, shard_deadline
+from api_swedeb.core.query_work import QueryWork, record_match_count
 
 CHILD_EXIT_SECONDS = 5
 
 
 def _square(value: int) -> int:
+    return value * value
+
+
+def _count_matches(value: int) -> int:
+    record_match_count(value)
     return value * value
 
 
@@ -78,6 +84,18 @@ def test_run_shards_yields_every_result():
     results = run_shards(_square, range(6), num_processes=2, stall_timeout_s=30, max_runtime_s=60)
 
     assert sorted(results) == [0, 1, 4, 9, 16, 25]
+
+
+def test_query_measurements_return_from_forkserver_children():
+    work = QueryWork()
+    with work.measure():
+        results = sorted(run_shards(_count_matches, [0, 2, 3], num_processes=2, stall_timeout_s=30, max_runtime_s=60))
+
+    assert results == [0, 4, 9]
+    assert work.actual_hits == 5
+    assert work.shard_count == 3
+    assert work.process_count == 2
+    assert work.slowest_shard_seconds is not None and work.slowest_shard_seconds > 0
 
 
 def test_run_shards_uses_forkserver_children(recording_executor):

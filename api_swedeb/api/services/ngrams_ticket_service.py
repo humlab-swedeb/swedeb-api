@@ -16,16 +16,19 @@ from loguru import logger
 
 from api_swedeb.api.params import build_common_query_params, build_filter_opts
 from api_swedeb.api.services.ngrams_service import NGramsService
+from api_swedeb.api.services.query_cost import ESTIMATE_KEY, Outcome, QueryCost, estimate_query_hits
 from api_swedeb.api.services.result_store import (
     ResultStore,
     ResultStoreCapacityError,
     ResultStoreNotFound,
+    ResultStorePendingLimitError,
     TicketMeta,
     TicketStatus,
     record_timings,
 )
+from api_swedeb.api.services.word_trends_service import WordTrendsService
 from api_swedeb.core.configuration import ConfigValue
-from api_swedeb.core.process_pool import shard_deadline
+from api_swedeb.core.process_pool import ShardTimeoutError, shard_deadline
 from api_swedeb.schemas.ngrams_schema import (
     NGramsPage,
     NGramsPageItem,
@@ -119,13 +122,21 @@ class NGramsTicketService:
     # Public interface
     # ------------------------------------------------------------------
 
+    def __init__(self, estimator: WordTrendsService | None = None) -> None:
+        self._estimator = estimator
+
     def submit_query(self, request: NGramsQueryRequest, result_store: ResultStore) -> NGramsTicketAccepted:
         """Create a new ticket for the given n-gram query.
 
         Raises:
             ResultStorePendingLimitError: when there are too many pending jobs.
         """
-        ticket: TicketMeta = result_store.create_ticket(query_meta=self._query_meta(request))
+        estimate = estimate_query_hits(request, self._estimator)
+        try:
+            ticket = result_store.create_ticket(query_meta={**self._query_meta(request), ESTIMATE_KEY: estimate})
+        except ResultStorePendingLimitError:
+            QueryCost("ngrams", request, dtm_estimated_hits=estimate).emit("rejected")
+            raise
         return NGramsTicketAccepted(
             ticket_id=ticket.ticket_id,
             status="pending",
@@ -149,7 +160,11 @@ class NGramsTicketService:
         Single-process fallback (Celery disabled): writes directly to READY.
         """
         logger.info(f"Starting execute_ticket for ngrams ticket {ticket_id}")
+        cost = QueryCost("ngrams", request, ticket_id)
+        outcome: Outcome = "error"
+        artifact: TicketMeta | None = None
         try:
+            cost.read_submission(result_store)
             corpus: ccc.Corpus = self._create_corpus(cwb_opts)
             commons = build_common_query_params(
                 from_year=request.filters.from_year,
@@ -214,7 +229,7 @@ class NGramsTicketService:
 
                 opts = query_params_to_CQP_opts(commons, word_targets=keywords, search_target=request.target)
                 # Stop the shards in time to write the outcome before the ticket expires.
-                with shard_deadline(result_store.work_seconds_left(ticket_id)):
+                with cost.work.measure(), shard_deadline(result_store.work_seconds_left(ticket_id)):
                     final_aggregate = execute_ngrams_multiprocess(
                         corpus,
                         opts,
@@ -227,15 +242,16 @@ class NGramsTicketService:
                         on_shard_complete=on_shard_complete,
                     )
             else:
-                result = ngrams_service.get_ngrams(
-                    corpus=corpus,
-                    search_term=keywords,
-                    commons=commons,
-                    n_gram_width=request.width,
-                    search_target=request.target,
-                    display_target=request.target,
-                    mode=request.mode,
-                )
+                with cost.work.measure():
+                    result = ngrams_service.get_ngrams(
+                        corpus=corpus,
+                        search_term=keywords,
+                        commons=commons,
+                        n_gram_width=request.width,
+                        search_target=request.target,
+                        display_target=request.target,
+                        mode=request.mode,
+                    )
                 rows = [
                     {
                         "ngram": item.ngram,
@@ -249,11 +265,12 @@ class NGramsTicketService:
                 )
 
             final_aggregate[TICKET_ROW_ID] = range(len(final_aggregate))
-            result_store.store_ready(
+            artifact = result_store.store_ready(
                 ticket_id,
                 df=final_aggregate,
                 query_meta=self._query_meta(request),
             )
+            outcome = "ready"
             logger.info(f"Stored n-gram results for ticket {ticket_id} ({len(final_aggregate)} rows)")
 
         except ResultStoreCapacityError:
@@ -261,8 +278,12 @@ class NGramsTicketService:
         except ResultStoreNotFound:
             logger.warning(f"Result store ticket not found for n-gram ticket {ticket_id}")
         except Exception as exc:  # pylint: disable=broad-except
+            if isinstance(exc, ShardTimeoutError):
+                outcome = "time limit"
             logger.exception(f"Error executing n-gram ticket {ticket_id}: {exc}")
             result_store.store_error(ticket_id, message="Failed to generate n-gram results")
+        finally:
+            cost.emit(outcome, executed=True, result=artifact)
 
     def get_status(self, ticket_id: str, result_store: ResultStore) -> NGramsTicketStatus:
         """Return the current status of a ticket."""

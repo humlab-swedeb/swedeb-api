@@ -5,6 +5,7 @@ import pandas as pd
 from ccc import Corpus, SubCorpus
 
 from api_swedeb.core.cwb import to_cqp_exprs
+from api_swedeb.core.query_work import record_match_count
 
 # Structural attribute that bounds the context of n-gram windows.
 SPEECH_S_ATTRIBUTE = "speech"
@@ -156,6 +157,7 @@ def query_keyword_windows(
     )
 
     assert isinstance(subcorpus, SubCorpus)
+    record_match_count(len(subcorpus.df))
 
     windows: pd.DataFrame = subcorpus.concordance(
         form="simple",
