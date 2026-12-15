@@ -8,6 +8,7 @@ While the GHCR image workflows are disabled, a GitHub release does not deploy an
 
 - Shell access to the host as the service user, in the folder that holds the [standalone Makefile](../docker/standalone/Makefile) and `build-image`.
 - Build settings in `../configuration/secrets/.env`, or in `.env` next to `build-image` (see [`.env.example`](../docker/standalone/.env.example)).
+- Before a production release, confirm that `Release Backend` is enabled in GitHub Actions. If it is manually disabled, re-enable it there before merging to `main`; merging `.github/workflows/release.yml` does not change that setting.
 - No ticket queued or running, or an agreed maintenance window. `make restart` kills running KWIC and N-gram tickets.
 
 ## 1. Release the frontend
