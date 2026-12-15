@@ -26,6 +26,7 @@ from api_swedeb.api.services.ngrams_archive_service import NGramsArchiveService
 from api_swedeb.api.services.ngrams_service import NGramsService
 from api_swedeb.api.services.ngrams_ticket_service import DEFAULT_PAGE_SIZE as NGRAMS_DEFAULT_PAGE_SIZE
 from api_swedeb.api.services.ngrams_ticket_service import NGramsTicketService
+from api_swedeb.api.services.query_cost import QueryCost
 from api_swedeb.api.services.result_store import (
     ResultStore,
     ResultStoreNotFound,
@@ -104,6 +105,7 @@ def submit_ngrams_query(
             task_args=[accepted.ticket_id, request.model_dump(mode="json"), cwb_opts],
             task_id=accepted.ticket_id,
             queue=get_ngrams_queue_name(),
+            query_cost=QueryCost("ngrams", request, accepted.ticket_id),
         )
     else:
         background_tasks.add_task(

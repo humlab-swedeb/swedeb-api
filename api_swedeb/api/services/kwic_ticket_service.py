@@ -17,15 +17,18 @@ from loguru import logger
 
 from api_swedeb.api.params import CommonQueryParams, build_common_query_params, build_filter_opts
 from api_swedeb.api.services.kwic_service import KWICService
+from api_swedeb.api.services.query_cost import ESTIMATE_KEY, Outcome, QueryCost, estimate_query_hits
 from api_swedeb.api.services.result_store import (
     ResultStore,
     ResultStoreCapacityError,
     ResultStoreNotFound,
+    ResultStorePendingLimitError,
     TicketMeta,
     TicketStatus,
 )
+from api_swedeb.api.services.word_trends_service import WordTrendsService
 from api_swedeb.core.configuration import ConfigValue
-from api_swedeb.core.process_pool import shard_deadline
+from api_swedeb.core.process_pool import ShardTimeoutError, shard_deadline
 from api_swedeb.mappers.kwic import kwic_api_frame_to_model, kwic_to_api_frame
 from api_swedeb.schemas.kwic_schema import (
     KWICPageResult,
@@ -102,8 +105,16 @@ def execute_ticket_task(ticket_id: str, request_data: dict, cwb_opts: dict) -> d
 
 
 class KWICTicketService:
+    def __init__(self, estimator: WordTrendsService | None = None) -> None:
+        self._estimator = estimator
+
     def submit_query(self, request: KWICQueryRequest, result_store: ResultStore) -> KWICTicketAccepted:
-        ticket: TicketMeta = result_store.create_ticket(query_meta=self._query_meta(request))
+        estimate = estimate_query_hits(request, self._estimator)
+        try:
+            ticket = result_store.create_ticket(query_meta={**self._query_meta(request), ESTIMATE_KEY: estimate})
+        except ResultStorePendingLimitError:
+            QueryCost("kwic", request, dtm_estimated_hits=estimate).emit("rejected")
+            raise
         return KWICTicketAccepted(
             ticket_id=ticket.ticket_id,
             status="pending",
@@ -120,7 +131,11 @@ class KWICTicketService:
         result_store: ResultStore,
     ) -> None:
         logger.info(f"Starting execute_ticket for {ticket_id}")
+        cost = QueryCost("kwic", request, ticket_id)
+        outcome: Outcome = "error"
+        result: TicketMeta | None = None
         try:
+            cost.read_submission(result_store)
             logger.debug(f"Creating corpus for ticket {ticket_id}")
             corpus: ccc.Corpus = self._create_corpus(cwb_opts)
             commons: CommonQueryParams = build_common_query_params(
@@ -147,7 +162,7 @@ class KWICTicketService:
 
             logger.debug(f"Calling get_kwic for ticket {ticket_id}")
             # Stop the shards in time to write the outcome before the ticket expires.
-            with shard_deadline(result_store.work_seconds_left(ticket_id)):
+            with cost.work.measure(), shard_deadline(result_store.work_seconds_left(ticket_id)):
                 data: pd.DataFrame = kwic_service.get_kwic(
                     corpus=corpus,
                     commons=commons,
@@ -170,7 +185,7 @@ class KWICTicketService:
                 # Shards have been written; merge from disk and transition to READY
                 api_frame: pd.DataFrame = kwic_to_api_frame(data).reset_index(drop=True)
                 logger.debug(f"Merging shards for ticket {ticket_id}")
-                result_store.store_shards_ready(
+                result = result_store.store_shards_ready(
                     ticket_id,
                     query_meta=self._query_meta(request),
                     speech_ids=self._speech_ids(api_frame),
@@ -180,13 +195,14 @@ class KWICTicketService:
                 api_frame = kwic_to_api_frame(data).reset_index(drop=True)
                 api_frame[TICKET_ROW_ID] = range(len(api_frame.index))
                 logger.debug(f"Storing results for ticket {ticket_id}")
-                result_store.store_ready(
+                result = result_store.store_ready(
                     ticket_id,
                     df=api_frame,
                     query_meta=self._query_meta(request),
                     speech_ids=self._speech_ids(api_frame),
                     manifest_meta=self._manifest_meta(ticket_id, request, api_frame),
                 )
+            outcome = "ready"
             logger.info(f"Successfully stored results for ticket {ticket_id}")
         except ResultStoreCapacityError:
             logger.warning(f"Result store capacity error for ticket {ticket_id}")
@@ -195,8 +211,12 @@ class KWICTicketService:
             logger.warning(f"Result store not found for ticket {ticket_id}")
             return
         except Exception as exc:  # pylint: disable=broad-except
+            if isinstance(exc, ShardTimeoutError):
+                outcome = "time limit"
             logger.exception(f"Error executing ticket {ticket_id}: {exc}")
             result_store.store_error(ticket_id, message="Failed to generate KWIC results")
+        finally:
+            cost.emit(outcome, executed=True, result=result)
 
     def get_status(self, ticket_id: str, result_store: ResultStore) -> KWICTicketStatus:
         if ConfigValue("development.celery_enabled", default=False).resolve():

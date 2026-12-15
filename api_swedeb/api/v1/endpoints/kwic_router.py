@@ -22,6 +22,7 @@ from api_swedeb.api.services.download_service import DownloadService
 from api_swedeb.api.services.kwic_archive_service import KWICArchiveService
 from api_swedeb.api.services.kwic_service import KWICService
 from api_swedeb.api.services.kwic_ticket_service import DEFAULT_PAGE_SIZE, KWICTicketService
+from api_swedeb.api.services.query_cost import QueryCost
 from api_swedeb.api.services.result_store import (
     ResultStore,
     ResultStoreNotFound,
@@ -99,6 +100,7 @@ def submit_kwic_query(
             task_args=[accepted.ticket_id, request.model_dump(mode="json"), dict(cwb_opts)],
             task_id=accepted.ticket_id,
             queue=get_multiprocessing_queue_name(),
+            query_cost=QueryCost("kwic", request, accepted.ticket_id),
         )
     else:
         # Development mode: run inline via BackgroundTasks (no Redis required)

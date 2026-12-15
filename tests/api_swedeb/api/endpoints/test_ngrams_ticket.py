@@ -528,7 +528,7 @@ def _ngrams_client(tmp_path: Path) -> Generator[tuple[TestClient, ResultStore], 
     app.include_router(downloads_router.router)
 
     app.dependency_overrides[get_result_store] = lambda: store
-    app.dependency_overrides[get_ngrams_ticket_service] = NGramsTicketService
+    app.dependency_overrides[get_ngrams_ticket_service] = lambda: NGramsTicketService()
     app.dependency_overrides[get_ngrams_archive_service] = NGramsArchiveService
     app.dependency_overrides[get_ngram_speeches_archive_service] = NGramSpeechesArchiveService
     app.dependency_overrides[get_archive_ticket_service] = ArchiveTicketService

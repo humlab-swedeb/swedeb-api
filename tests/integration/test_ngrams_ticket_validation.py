@@ -20,6 +20,7 @@ from typing import Generator
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from loguru import logger
 
 # pylint: disable=redefined-outer-name
 
@@ -83,6 +84,29 @@ def _fetch_all_ticket_items(client: TestClient, ticket_id: str) -> tuple[list[di
         all_items.extend(resp.json()["items"])
 
     return all_items, first_page
+
+
+def test_ready_ticket_logs_cqp_matches_and_final_artifact(fastapi_client: TestClient):
+    records: list[dict] = []
+
+    def collect(message):
+        body = message.record["message"]
+        if body.startswith('{"event": "query_cost"'):
+            records.append(json.loads(body))
+
+    sink = logger.add(collect)
+    try:
+        ticket_id = _submit_ready_ticket(fastapi_client)
+    finally:
+        logger.remove(sink)
+
+    status = fastapi_client.get(f"{VERSION}/ngrams/status/{ticket_id}").json()
+    (record,) = records
+    assert record["ticket_id"] == ticket_id
+    assert record["outcome"] == "ready"
+    assert record["actual_hits"] > 0
+    assert record["result_row_count"] == status["total_hits"]
+    assert record["artifact_bytes"] > 0
 
 
 # ---------------------------------------------------------------------------

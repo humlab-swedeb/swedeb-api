@@ -92,21 +92,18 @@ class WordTrendsService:
         # Year range is handled as a document_index slice, not via PropertyValueMaskingOpts.
         year_range = opts.pop("year", None)
 
-        # Apply column filters (party_id, gender_id, …) if any remain.
+        # Slice the token column before filtering so an estimate never copies the whole DTM.
+        column = corpus.bag_term_matrix[:, token_id]
+        documents = corpus.document_index
         if opts:
-            corpus = corpus.filter(PropertyValueMaskingOpts(**opts))
+            documents = documents[PropertyValueMaskingOpts(**opts).mask(documents)]
 
-        # Extract the sparse column for the token and select rows by year.
         if year_range and isinstance(year_range, dict):
             low = year_range.get("low", 0)
             high = year_range.get("high", 9999)
-            mask = corpus.document_index["year"].between(low, high)
-            row_indices = mask.to_numpy().nonzero()[0]
-            count = int(corpus.bag_term_matrix[row_indices, token_id].sum())
-        else:
-            count = int(corpus.bag_term_matrix[:, token_id].sum())
+            documents = documents[documents["year"].between(low, high)]
 
-        return count
+        return int((column[documents.index, :] if opts or year_range else column).sum())
 
     def get_word_trend_results(
         self, search_terms: list[str], filter_opts: dict, normalize: bool = False

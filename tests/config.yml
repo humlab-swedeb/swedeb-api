@@ -107,6 +107,9 @@ celery:
 development:
   celery_enabled: false
 
+observability:
+  query_cost_fingerprint_key: null
+
 cache:
   result_ttl_seconds: 600
   max_absolute_lifetime_seconds: 3600

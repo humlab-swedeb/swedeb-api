@@ -100,6 +100,9 @@ celery:
 development:
   celery_enabled: true
 
+observability:
+  query_cost_fingerprint_key: null  # Set a shared secret in the API and worker deployment config.
+
 cache:
   result_ttl_seconds: 600
   max_absolute_lifetime_seconds: 3600

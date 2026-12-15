@@ -13,6 +13,8 @@ from typing import Any, TypeVar
 
 from loguru import logger
 
+from api_swedeb.core.query_work import QueryWork, current_query_work
+
 R = TypeVar("R")
 
 _RESET_SIGNALS: tuple[signal.Signals, ...] = (signal.SIGTERM, signal.SIGINT, signal.SIGQUIT)
@@ -61,6 +63,14 @@ def reset_signal_handlers() -> None:
         signal.signal(sig, signal.SIG_DFL)
 
 
+def _measure_shard(worker: Callable[[Any], R], arg: Any) -> tuple[R, int | None, float]:
+    measurement = QueryWork()
+    started = time.monotonic()
+    with measurement.measure():
+        result = worker(arg)
+    return result, measurement.matches, time.monotonic() - started
+
+
 def run_shards(
     worker: Callable[[Any], R],
     worker_args: Iterable[Any],
@@ -91,7 +101,14 @@ def run_shards(
     executor = ProcessPoolExecutor(max_workers=num_processes, mp_context=_MP_CONTEXT, initializer=reset_signal_handlers)
     completed = False
     try:
-        pending: set[Future[R]] = {executor.submit(worker, arg) for arg in worker_args}
+        work = current_query_work.get()
+        pending: set[Future[Any]]
+        if work is None:
+            pending = {executor.submit(worker, arg) for arg in worker_args}
+        else:
+            pending = {executor.submit(_measure_shard, worker, arg) for arg in worker_args}
+            work.shard_count = len(pending)
+            work.process_count = min(num_processes, len(pending))
         while pending:
             remaining: float = deadline - time.monotonic()
             if remaining <= 0:
@@ -102,7 +119,12 @@ def run_shards(
                     raise ShardTimeoutError(ceiling_message)
                 raise ShardTimeoutError(f"no shard finished within the {stall_timeout_s:g} s stall timeout")
             for future in done:
-                yield future.result()
+                if work is None:
+                    yield future.result()
+                else:
+                    result, count, seconds = future.result()
+                    work.add_shard(count, seconds)
+                    yield result
         completed = True
     except Exception as exc:  # pylint: disable=broad-except
         logger.error(f"shard run failed: {type(exc).__name__}: {exc}")
