@@ -24,8 +24,8 @@ act-release-dryrun:
 semantic-release-dryrun-verbose:
 	@DEBUG=semantic-release:* npx semantic-release --dry-run --no-ci
 
-prepare-release-assets:
-	@./.github/scripts/prepare-release-assets.sh 0.5.0-test
+sync-version:
+	@./.github/scripts/sync-version.sh 0.5.0-test
 
 force-release-action:
 	@git commit --amend -m "fix: force trigger release action"

@@ -25,14 +25,16 @@ If the workflow fails at install, check its Node and pnpm pins first. The workfl
 
 1. Merge the feature PRs into `dev`.
 2. Open a PR from `dev` into `staging` and merge it.
-3. For a production release, open a PR from `staging` into `main` and merge it.
-4. Record the head commit of the branch to deploy. This is `BACKEND_SHA`.
+3. For a production release, open a PR from `staging` into `main` and merge it. The `Release Backend` workflow runs semantic-release on `main`. It commits the version bump, tags the commit `v<version>` and creates the GitHub release.
+4. Check that the workflow run succeeded and that the `v<version>` tag exists. If the run fails when pushing, check that `main` allows the workflow to push the release commit and tag.
+5. Merge `main` back into `dev` so the version and changelog do not drift.
+6. Record the commit to deploy: the head of `staging` for a staging deploy, or the commit of the `v<version>` tag for a pinned deploy. This is `BACKEND_SHA`.
 
-The `release.yml` and `staging.yml` workflows are disabled. Merging creates no tag, GitHub release or registry image.
+The release builds no image and attaches no wheel. The `staging.yml` workflow stays disabled.
 
 ## 3. Select the refs to build
 
-1. Set `BACKEND_TAG` and `FRONTEND_TAG` in the `.env` file. Both default to `staging`. Use a branch name or a version tag, such as `v0.7.0`. They are independent, so set both.
+1. Set `BACKEND_TAG` and `FRONTEND_TAG` in the `.env` file. Both default to `staging`. Use a branch name or a version tag, such as `v0.7.0`. They are independent, so set both. For a pinned deploy set `BACKEND_TAG=v<backend version>` and `FRONTEND_TAG=v<frontend version>`; the image stays at `DEPLOY_TAG`. A tag's commit is not necessarily the head of any branch, so take `BACKEND_SHA` from `make deploy-info`.
 2. Preview the build:
 
    ```bash

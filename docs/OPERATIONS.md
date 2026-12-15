@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Use this guide to build, deploy, verify, and roll back the Swedeb API. For now, images are built on the deploy server with the standalone build, and the checked-in Quadlets use that local image. The GitHub Actions workflows that publish images to GHCR are disabled and will be re-enabled later; the GHCR sections below describe them for that time.
+Use this guide to build, deploy, verify, and roll back the Swedeb API. For now, images are built on the deploy server with the standalone build, and the checked-in Quadlets use that local image. The GitHub Actions workflows that publish images to GHCR are disabled and will be re-enabled later; the GHCR sections below describe them for that time. The release workflow is separate: it runs semantic-release and creates version tags, but builds no image.
 
 ## Table of Contents
 
@@ -33,7 +33,7 @@ These are registry tags. The standalone build and checked-in Quadlets default to
 
 ## Branch Strategy
 
-Promote changes through `dev` → `staging` → `main`, each with a pull request from one branch into the next. `dev` is the integration branch. Merging into `staging` or `main` builds nothing while the GHCR workflows are disabled; deploy by building on the host (see [Deployment Flow](#deployment-flow)) with `EXPECT_COMMIT` set to the head of the branch being built. Publishing an image does not update a host.
+Promote changes through `dev` → `staging` → `main`, each with a pull request from one branch into the next. `dev` is the integration branch. Merging into `staging` builds nothing while the GHCR workflows are disabled, and merging into `main` creates a version tag but no image; deploy by building on the host (see [Deployment Flow](#deployment-flow)) with `BACKEND_TAG` set to a branch or a `v<version>` tag and `EXPECT_COMMIT` set to its commit. Publishing an image does not update a host.
 
 ## Operational Assumptions and Invariants
 
@@ -69,7 +69,7 @@ Check that paths resolve **inside the container**, including the corpus director
 |---|---|
 | [Registry build script](../.github/scripts/build-and-push-image.sh) and [Dockerfile](../docker/Dockerfile) | Not used while the GHCR workflows are disabled. `ghcr.io/humlab-swedeb/swedeb-api` images. The build installs a wheel from `docker/wheels/` on the CWB base image and downloads the frontend at **build time**. The script does not pass `FRONTEND_VERSION`, so the Dockerfile selects `frontend-staging.tar.gz` from the `frontend-staging` release for all three workflows. |
 | [Standalone Dockerfile](../docker/standalone/Dockerfile) and [`build-image`](../docker/standalone/build-image) | The current build path. A local Podman image. The build compiles CWB, builds the backend wheel and frontend SPA from separately selected Git refs, and bundles them into the image. No prebuilt CWB image, backend wheel, or frontend release tarball is needed. |
-| [semantic-release](../.releaserc.yml) | A Git tag and GitHub release with notes and a Python wheel from `dist/`. Runs only in the release workflow, which is disabled for now. |
+| [semantic-release](../.releaserc.yml) | A release commit (version in `pyproject.toml`, `uv.lock` and `api_swedeb/__init__.py`, plus `CHANGELOG.md`), a `v<version>` Git tag on that commit and a GitHub release with notes. It attaches no wheel. Runs only in the release workflow. |
 
 Both images bundle the frontend under `/app/public`. The `.frontend_version` marker records `FRONTEND_VERSION` for the registry build and the frontend branch or tag for the standalone build; it is not a commit SHA.
 
@@ -105,9 +105,13 @@ The image workflows are currently off: [staging](../.github/workflows/staging.ym
 
 ## CD Trigger and Release Process
 
-When the workflows are enabled, pushes to `staging` and `main` trigger their respective workflows, which can also be dispatched manually. While they are disabled, merging into `main` publishes no release, tag, or image. On `main`, the [release workflow](../.github/workflows/release.yml) checks out full history, installs the Node and Python tooling, and runs semantic-release. It uses Conventional Commits to determine the next version, [prepares the wheel](../.github/scripts/prepare-release-assets.sh), and publishes the release.
+The [release workflow](../.github/workflows/release.yml) runs on pushes to `main` and can be dispatched manually. It checks out full history, installs the Node and Python tooling, and runs semantic-release. semantic-release uses Conventional Commits to determine the next version, writes it with [`sync-version.sh`](../.github/scripts/sync-version.sh), commits it with `CHANGELOG.md`, tags that commit `v<version>` and publishes the GitHub release. Building the tag therefore yields the released version. The workflow builds and pushes no image.
 
-The production image step requires `new_release_published == 'true'` and reads `new_release_version` from the semantic-release step. The workflow invokes `npx semantic-release` but does not explicitly set those outputs. Check that the image step ran and that the versioned tag exists in GHCR before starting a registry-backed rollout; a GitHub release alone is not proof of an image push.
+Merge `main` back into `dev` after each release so the version and changelog do not drift. The workflow needs permission to push the release commit and tag to `main`; if branch protection blocks it, the run fails after versioning.
+
+When the staging workflow is enabled, a push to `staging` triggers it, and it can also be dispatched manually.
+
+[`build-wheel.sh`](../.github/scripts/build-wheel.sh) builds a wheel but is not part of the release. Restoring GHCR publishing needs a new image step in the release workflow. The registry build script builds its own wheel, so no release asset is required.
 
 ## Celery Worker Deployment
 
