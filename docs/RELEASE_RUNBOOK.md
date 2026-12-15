@@ -14,7 +14,7 @@ While the GHCR image workflows are disabled, a GitHub release does not deploy an
 ## 1. Release the frontend
 
 1. Merge the feature PRs into `dev`.
-2. Open a PR from `dev` into `staging` and merge it. The [release workflow](https://github.com/humlab-swedeb/swedeb_frontend/blob/dev/.github/workflows/ci-ghcr.yml) replaces the rolling pre-release `frontend-staging` and its tarball. Nothing on the host consumes that tarball. A staging deploy builds from the `staging` branch with `FRONTEND_TAG=staging`.
+2. Open a PR from `dev` into `staging` and merge it. The frontend release workflow does not run on `staging`, and no tarball is published. A staging deploy builds from the `staging` branch with `FRONTEND_TAG=staging`.
 3. For a versioned release, open a PR from `staging` into `main` and merge it. The workflow runs semantic-release on `main`. It commits the updated `CHANGELOG.md`, tags the commit `v<VERSION>` and creates the GitHub release with notes. It attaches no tarball. If no commit warrants a release, it creates no tag.
 4. Check that the workflow run succeeded and that the `v<VERSION>` tag exists on the [releases page](https://github.com/humlab-swedeb/swedeb_frontend/releases). If the run fails when pushing, check that `main` allows the workflow to push the release commit and tag.
 5. Merge `main` back into `dev` so the changelog does not drift.
