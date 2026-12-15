@@ -7,7 +7,7 @@
 # The image is tagged IMAGE_NAME:IMAGE_TAG. It is also tagged IMAGE_NAME:latest, but only when
 # BACKEND_TAG is `main` or a semantic version (for example 0.7.0 or v0.7.0-rc.1).
 #
-# Usage: build-image [--info] [--dry-run] [--no-cache] [-h|--help]
+# Usage: build-image [--info] [--print-only] [--dry-run] [--no-cache] [-h|--help]
 #
 # Settings are read from these places, the first one that sets a value wins:
 #   1. environment variables (the Makefile passes its command-line variables through),
@@ -36,7 +36,8 @@
 #
 # Options:
 #   --info      print the resolved commits and image tags, then exit without building
-#   --dry-run   print the podman build command instead of running it
+#   --print-only print the podman build command instead of running it (default: false)
+#   --dry-run    alias for --print-only
 #   --no-cache  add --no-cache to the podman build options
 set -euo pipefail
 
@@ -54,12 +55,12 @@ usage() {
 }
 
 info_only=0
-dry_run=0
+print_only=0
 no_cache=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --info) info_only=1 ;;
-        --dry-run) dry_run=1 ;;
+        --print-only | --dry-run) print_only=1 ;;
         --no-cache) no_cache=1 ;;
         -h | --help)
             usage
@@ -181,7 +182,7 @@ for ref in "${image_refs[@]}"; do
 done
 build_cmd+=(-f "${DOCKERFILE}" "$(dirname "${DOCKERFILE}")")
 
-if [ "${dry_run}" = 1 ]; then
+if [ "${print_only}" = 1 ]; then
     printf '%q ' "${build_cmd[@]}"
     echo
     exit 0
