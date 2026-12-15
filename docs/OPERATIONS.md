@@ -57,7 +57,7 @@ The registry build uses `GITHUB_TOKEN` by default, or `CWB_REGISTRY_TOKEN` when 
 
 | Quadlet mount | Container path | What to check |
 |---|---|---|
-| `~/data/v1.4.1` | `/data` (read-only) | `metadata.filename`, `cwb.registry_dir`, `cwb.corpus_name`, `dtm.folder` and `dtm.tag`, `speech.bootstrap_corpus_folder` |
+| `~/data/current` (a symlink to the corpus folder in use, for example `~/data/v1.7.0`) | `/data` (read-only) | `metadata.filename`, `cwb.registry_dir`, `cwb.corpus_name`, `dtm.folder` and `dtm.tag`, `speech.bootstrap_corpus_folder` |
 | `swedeb-kwic-cache` named volume | `/tmp/swedeb-kwic-cache` (writable) | Matches `cache.root_dir` in the API and every worker; `archives/` shares the limit with result files |
 | `/data/swedeb/container_data/www/riksdagen-records-pdf` | `/app/public/pdfs` (read-only, API only) | Host directory exists if keeping this bind mount |
 
@@ -67,7 +67,7 @@ Check that paths resolve **inside the container**, including the corpus director
 
 | Build path | What it produces |
 |---|---|
-| [Registry build script](../.github/scripts/build-and-push-image.sh) and [Dockerfile](../docker/Dockerfile) | Not used while the GHCR workflows are disabled. `ghcr.io/humlab-swedeb/swedeb-api` images. The build installs a wheel from `docker/wheels/` on the CWB base image and downloads the frontend at **build time**. The script does not pass `FRONTEND_VERSION`, so the Dockerfile selects `frontend-staging.tar.gz` from the `frontend-staging` release for all three workflows. |
+| [Registry build script](../.github/scripts/build-and-push-image.sh) and [Dockerfile](../docker/Dockerfile) | Not used while the GHCR workflows are disabled. `ghcr.io/humlab-swedeb/swedeb-api` images. The build installs a wheel from `docker/wheels/` on the CWB base image and downloads the frontend at **build time**. The script does not pass `FRONTEND_VERSION`, so the Dockerfile selects `frontend-staging.tar.gz` from the `frontend-staging` release for all three workflows. The frontend no longer publishes that tarball, so this path needs tarball publishing restored first. |
 | [Standalone Dockerfile](../docker/standalone/Dockerfile) and [`build-image`](../docker/standalone/build-image) | The current build path. A local Podman image. The build compiles CWB, builds the backend wheel and frontend SPA from separately selected Git refs, and bundles them into the image. No prebuilt CWB image, backend wheel, or frontend release tarball is needed. |
 | [semantic-release](../.releaserc.yml) | A release commit (version in `pyproject.toml`, `uv.lock` and `api_swedeb/__init__.py`, plus `CHANGELOG.md`), a `v<version>` Git tag on that commit and a GitHub release with notes. It attaches no wheel. Runs only in the release workflow. |
 

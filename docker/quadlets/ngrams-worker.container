@@ -13,7 +13,7 @@ ContainerName=swedeb-ngrams-worker
 Network=swedeb-app.network
 
 # Mount same data volumes as the API container
-Volume=%h/data/v1.4.1:/data:ro
+Volume=%h/data/current:/data:ro
 Volume=%h/configuration/secrets/config.yml:/app/config/config.yml:ro
 
 # Share the ticket result cache with the API container so results are visible to both
