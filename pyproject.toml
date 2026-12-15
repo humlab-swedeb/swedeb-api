@@ -1,6 +1,6 @@
 [project]
 name = "api-swedeb"
-version = "0.7.0"
+version = "0.7.1"
 description = ""
 authors = [{name = "rebeckaw", email = "rebecka.weegar@umu.se"}]
 license = {text = "MIT"}

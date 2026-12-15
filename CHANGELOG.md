@@ -4,6 +4,16 @@
 > All notable changes to this project will be documented in this file
 
 
+## [0.7.1](https://github.com/humlab-swedeb/swedeb-api/compare/v0.7.0...v0.7.1) (2026-12-15)
+
+### 🐛 Bug Fixes
+
+* **quadlets:** mount ~/data/current instead of a versioned folder ([269ff22](https://github.com/humlab-swedeb/swedeb-api/commit/269ff2283c863b565ea222e874b4d7cefbc791ea)), closes [#497](https://github.com/humlab-swedeb/swedeb-api/issues/497)
+
+### 📝 Documentation
+
+* **operations:** drop the frontend staging tarball from the runbook ([e7f870d](https://github.com/humlab-swedeb/swedeb-api/commit/e7f870d22ccbc1d41ae0cca8f57c2869be08b1cf))
+
 ## [0.7.0](https://github.com/humlab-swedeb/swedeb-api/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 ### 🍕 Features
