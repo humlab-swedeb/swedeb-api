@@ -57,7 +57,7 @@ The registry build uses `GITHUB_TOKEN` by default, or `CWB_REGISTRY_TOKEN` when 
 
 | Quadlet mount | Container path | What to check |
 |---|---|---|
-| `~/data/v1.4.1` | `/data` (read-only) | `metadata.filename`, `cwb.registry_dir`, `cwb.corpus_name`, `dtm.folder` and `dtm.tag`, `speech.bootstrap_corpus_folder` |
+| `~/data/current` (a symlink to the corpus folder in use, for example `~/data/v1.7.0`) | `/data` (read-only) | `metadata.filename`, `cwb.registry_dir`, `cwb.corpus_name`, `dtm.folder` and `dtm.tag`, `speech.bootstrap_corpus_folder` |
 | `swedeb-kwic-cache` named volume | `/tmp/swedeb-kwic-cache` (writable) | Matches `cache.root_dir` in the API and every worker; `archives/` shares the limit with result files |
 | `/data/swedeb/container_data/www/riksdagen-records-pdf` | `/app/public/pdfs` (read-only, API only) | Host directory exists if keeping this bind mount |
 
