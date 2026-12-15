@@ -46,7 +46,7 @@ wheels = [
 
 [[package]]
 name = "api-swedeb"
-version = "0.7.1"
+version = "0.8.0"
 source = { editable = "." }
 dependencies = [
     { name = "celery", extra = ["redis"] },

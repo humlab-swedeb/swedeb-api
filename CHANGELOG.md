@@ -4,6 +4,12 @@
 > All notable changes to this project will be documented in this file
 
 
+## [0.8.0](https://github.com/humlab-swedeb/swedeb-api/compare/v0.7.1...v0.8.0) (2026-12-15)
+
+### 🍕 Features
+
+* **metadata:** add endpoint returning data versions and source repositories ([bafba15](https://github.com/humlab-swedeb/swedeb-api/commit/bafba15193ed2ffc91bd222b6c033a64e3113e32)), closes [#504](https://github.com/humlab-swedeb/swedeb-api/issues/504)
+
 ## [0.7.1](https://github.com/humlab-swedeb/swedeb-api/compare/v0.7.0...v0.7.1) (2026-12-15)
 
 ### 🐛 Bug Fixes
