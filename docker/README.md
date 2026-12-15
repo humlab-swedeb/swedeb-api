@@ -45,13 +45,14 @@ At runtime:
 
 ## GitHub Actions Workflow
 
-The repository has three build-related workflows:
+The repository has two image-building workflows:
 
 - [test.yml](../.github/workflows/test.yml): on pushes to `test`, builds and pushes test tags.
 - [staging.yml](../.github/workflows/staging.yml): on pushes to `staging`, builds and pushes staging tags.
-- [release.yml](../.github/workflows/release.yml): on pushes to `main`, runs `semantic-release` first and only builds the production image when a new release is published.
 
-All three workflows call the same shared script:
+The [release.yml](../.github/workflows/release.yml) workflow runs `semantic-release` on pushes to `main` and builds no image.
+
+The test and staging workflows call the shared script:
 
 - [.github/scripts/build-and-push-image.sh](../.github/scripts/build-and-push-image.sh)
 
@@ -165,4 +166,4 @@ Notes:
 
 ### About `release.yml`
 
-You can inspect [release.yml](../.github/workflows/release.yml) with `act -n`, but a full local run is usually not worth it because it also expects `semantic-release`, repository history, and release credentials to behave like GitHub.
+You can inspect [release.yml](../.github/workflows/release.yml) with `act -n`, but a full local run is usually not worth it because it expects `semantic-release`, repository history, and release credentials to behave like GitHub.
