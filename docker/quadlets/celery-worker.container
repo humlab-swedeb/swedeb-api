@@ -1,0 +1,45 @@
+# Podman Quadlet: Celery worker for default-queue background tasks
+# Deploy to ~/.config/containers/systemd/ (rootless) or /etc/containers/systemd/ (root)
+
+[Unit]
+Description=Swedeb Celery Worker
+Requires=redis.service
+After=redis.service
+BindsTo=redis.service
+PartOf=redis.service
+
+[Container]
+Image=localhost/swedeb-api:staging
+ContainerName=swedeb-celery-worker
+Network=swedeb-app.network
+
+# Mount same data volumes as the API container
+Volume=%h/data/v1.4.1:/data:ro
+Volume=%h/configuration/secrets/config.yml:/app/config/config.yml:ro
+
+# Share the ticket result cache with the API container so results are visible to both
+Tmpfs=/tmp:rw,nosuid,nodev,exec,size=1G
+Volume=swedeb-kwic-cache:/tmp/swedeb-kwic-cache:rw
+
+# Default-queue worker for word trend speeches and other lightweight jobs.
+# Queue name must stay aligned with config.yml celery.default_queue.
+Exec=celery -A api_swedeb.celery_tasks worker --loglevel=info --concurrency=4 --queues=celery
+
+# Run an init process as PID 1, so orphaned child processes are reaped instead of
+# left as zombies. Same setting as multiprocessing-worker.container.
+RunInit=true
+
+Environment=SWEDEB_CONFIG_PATH=/app/config/config.yml
+EnvironmentFile=%h/configuration/secrets/.env
+
+# Security hardening — mirrors app.container settings
+NoNewPrivileges=true
+DropCapability=all
+ReadOnly=true
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

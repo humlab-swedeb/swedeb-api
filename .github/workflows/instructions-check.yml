@@ -1,0 +1,23 @@
+name: AI Instructions Check
+
+# .claude/rules/ is generated from .github/instructions/ by scripts/dev/sync_claude_rules.py.
+# The first step fails when a pull request changes one side without regenerating the other.
+# The second step fails when an instruction file names a path that does not exist. Renaming or
+# deleting any file can break a reference, so this runs on every pull request.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  instructions:
+    name: AI instruction files are consistent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check generated rule files
+        run: python3 scripts/dev/sync_claude_rules.py --check
+      - name: Check links and paths in instruction files
+        run: python3 scripts/ci/check_instruction_references.py

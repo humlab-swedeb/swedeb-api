@@ -1,92 +1,131 @@
+"""Standalone pyinstrument profiling script for the KWIC hot path.
+
+Exercises the exact same path that the KWIC API endpoint runs:
+  1. Bootstrap config and load CorpusLoader (cold-start cost, done once).
+  2. Build a CWB corpus connection.
+  3. Call ``KWICService.get_kwic()`` for the target word.
+
+This lets pyinstrument show where time is spent inside ``kwic_with_decode``,
+CWB/CQP query execution, and result decoding without HTTP or Celery overhead.
+
+Usage::
+
+    # Quick terminal flamegraph
+    uv run pyinstrument tests/profile_kwic.py
+
+    # HTML report via Makefile target
+    make profile-kwic-pyinstrument
+
+    # Different word or context window
+    uv run pyinstrument tests/profile_kwic.py --word skola --words-before 3 --words-after 3
+
+    # cProfile + snakeviz
+    uv run python -m cProfile -o tests/output/kwic.prof tests/profile_kwic.py
+    uv run snakeviz tests/output/kwic.prof
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
 import uuid
-from time import time
 
-import pandas as pd
-from ccc import Corpora, Corpus
+import ccc
 from loguru import logger
-from pandas import DataFrame
 
-from api_swedeb.core.codecs import PersonCodecs
-from api_swedeb.core.configuration.inject import ConfigStore, ConfigValue
-from api_swedeb.core.kwic.simple import kwic_with_decode
-from api_swedeb.core.load import load_speech_index
+logger.remove()
+logger.add(sys.stderr, level="INFO", format="<level>{level}</level>: {message}")
 
-ConfigStore.configure_context(source='config/config.yml', context='profile')
+# pylint: disable=import-outside-toplevel
 
 
-def fetch_kwic(corpus: str, speech_index: str, person_codecs: PersonCodecs, criterias: list[dict], words: str) -> None:
-    n: int = 2
-    search_opts: list[dict] = [
-        {
-            "prefix": "a" if i == 0 and criterias else None,
-            "target": "lemma",
-            "value": word,
-            "criterias": criterias,
-        }
-        for i, word in enumerate([words] if isinstance(words, str) else words)
-    ]
+def _parse_bool(v: str) -> bool:
+    if v.lower() in ("true", "yes", "1", "y"):
+        return True
+    if v.lower() in ("false", "no", "0", "n"):
+        return False
+    raise argparse.ArgumentTypeError(f"Expected true/false, got: {v!r}")
 
-    data: DataFrame = kwic_with_decode(
-        corpus,
-        opts=search_opts,
-        words_after=n,
-        words_before=n,
-        p_show="lemma",
-        cut_off=100000,
-        codecs=person_codecs,
-        speech_index=speech_index,
+
+def _parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Profile KWIC query hot path.")
+    parser.add_argument("--config", default="config/config.yml", metavar="PATH", help="Config YAML path.")
+    parser.add_argument("--word", default="och", help="Search word (default: och).")
+    parser.add_argument("--words-before", type=int, default=5, help="Context tokens before keyword (default: 5).")
+    parser.add_argument("--words-after", type=int, default=5, help="Context tokens after keyword (default: 5).")
+    parser.add_argument("--from-year", type=int, default=None, help="Start year filter.")
+    parser.add_argument("--to-year", type=int, default=None, help="End year filter.")
+    parser.add_argument(
+        "--lemmatized", type=_parse_bool, default=True, metavar="BOOL", help="Search lemmatized form (default: true)."
     )
-    return data
-
-
-def run_kwic() -> None:
-    words: str = '"sverige"%c'
-
-    corpus_name: str = ConfigValue("cwb.corpus_name").resolve('profile')
-    corpus_registry: str = ConfigValue("cwb.registry_dir").resolve('profile')
-    dtm_folder: str = ConfigValue("dtm.folder").resolve('profile')
-    dtm_tag: str = ConfigValue("dtm.tag").resolve('profile')
-    metadata_filename: str = ConfigValue("metadata.filename").resolve('profile')
-
-    logger.info(f"loading corpus_name: {corpus_name}")
-    corpus: Corpus = Corpora(registry_dir=corpus_registry).corpus(
-        corpus_name=corpus_name, data_dir=f'/tmp/{str(uuid.uuid4())[:8]}'
+    parser.add_argument("--cut-off", type=int, default=200_000, help="Max concordance hits (default: 200000).")
+    parser.add_argument(
+        "--num-processes",
+        type=int,
+        default=None,
+        help="Number of processes for multiprocessing (default: read from config or use cpu_count()).",
     )
-    logger.info(f"loading speech index: {corpus_name}")
-    speech_index: pd.DataFrame = load_speech_index(dtm_folder, dtm_tag)
-    person_codecs: PersonCodecs = PersonCodecs().load(source=metadata_filename)
-    start: float = time()
-
-    criterias: list[dict] = [
-        {'key': 'a.year_year', 'values': (1970, 1980)},
-        # {'key': 'a.speech_party_id', 'values': 9},
-        # {'key': 'a.speech_gender_id', 'values': [2]},
-    ]
-    words: str = '"att"%c'
-    data: pd.DataFrame = fetch_kwic(corpus, speech_index, person_codecs, words=words, criterias=criterias)
-    logger.info(f"{len(data)} rows found")
-
-    elapsed: float = time() - start
-
-    logger.info(f"Done in {elapsed} seconds")
+    return parser.parse_args()
 
 
-run_kwic()
+def main() -> None:
+    args = _parse_args()
+    use_multiprocessing: bool | None = None if args.num_processes is None else (args.num_processes > 1)
+
+    from api_swedeb.api.params import build_common_query_params
+    from api_swedeb.api.services.corpus_loader import CorpusLoader
+    from api_swedeb.api.services.kwic_service import KWICService
+    from api_swedeb.core.configuration.inject import ConfigValue, get_config_store
+
+    get_config_store().configure_context(source=args.config)
+
+    registry_dir: str = ConfigValue("cwb.registry_dir").resolve()
+    corpus_name: str = ConfigValue("cwb.corpus_name").resolve()
+
+    print(f"# Profile KWIC: word='{args.word}'  context={args.words_before}+{args.words_after}", flush=True)
+    print(f"  corpus={corpus_name}  cut_off={args.cut_off:,}", flush=True)
+    print("=" * 72, flush=True)
+
+    # --- Load corpus (mirrors API worker cold-start) -------------------------
+    t0 = time.perf_counter()
+    print("Loading CorpusLoader…", flush=True)
+    loader = CorpusLoader()
+    _ = loader.person_codecs
+    _ = loader.document_index
+    _ = loader.decoded_persons
+    _ = loader.prebuilt_speech_index
+    print(f"  corpus ready in {time.perf_counter() - t0:.2f}s", flush=True)
+
+    kwic_service = KWICService(loader=loader)
+
+    commons = build_common_query_params(
+        from_year=args.from_year,
+        to_year=args.to_year,
+    )
+
+    data_dir = f"/tmp/ccc-profile-kwic-{uuid.uuid4().hex[:8]}"
+    corpus = ccc.Corpora(registry_dir=registry_dir).corpus(corpus_name=corpus_name, data_dir=data_dir)
+
+    # --- Hot path: KWIC query ------------------------------------------------
+    print(f"\nRunning get_kwic('{args.word}', before={args.words_before}, after={args.words_after})…", flush=True)
+    t1 = time.perf_counter()
+    data = kwic_service.get_kwic(
+        corpus=corpus,
+        commons=commons,
+        keywords=args.word,
+        lemmatized=args.lemmatized,
+        words_before=args.words_before,
+        words_after=args.words_after,
+        cut_off=args.cut_off,
+        use_multiprocessing=use_multiprocessing,
+        n_processes=args.num_processes,
+    )
+    elapsed = time.perf_counter() - t1
+
+    print(f"  done in {elapsed:.2f}s  →  {len(data):,} rows", flush=True)
+    print("=" * 72, flush=True)
 
 
-# def test_load_document_index():
-#     folder: str = "/data/swedeb/v1.1.0/dtm/lemma"
-#     tag: str = "lemma"
-
-#     feather_path: str = join(folder, f"{tag}_document_index.feather")
-#     csv_path: str = join(folder, f"{tag}_document_index.csv.gz")
-
-#     feather_index: pd.DataFrame = pd.read_feather(feather_path)
-#     csv_index: pd.DataFrame = pd.read_csv(csv_path, sep=';', compression="gzip", index_col=0)
-
-#     assert set(feather_index.columns) == set(csv_index.columns)
-
-#     """Load speech index from DTM corpus"""
-#     si: pd.DataFrame = load_document_index(folder=folder, tag=tag)
-
-#     assert si is not None
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,25 @@
+# Files graphify leaves out of the graph, in .gitignore syntax. graphify also honors .gitignore.
+# The LLM-based run (make semantic-graphify) sends every indexed document to the LLM, so keep
+# secrets, generated copies and historical text out.
+
+# Potential secrets
+**/.env*
+**/*secret*
+**/*credentials*
+
+# CLAUDE.md and GEMINI.md are symlinks to AGENTS.md, and .claude/rules/ is generated from
+# .github/instructions/. Indexing them repeats the same text and makes names ambiguous.
+/CLAUDE.md
+/GEMINI.md
+/.claude/
+/.codex/
+
+# Agent skill files: low value for code queries
+/.agents/
+
+# Historical documentation and generated release history
+/docs/archive/
+/docs/proposals/done/
+/archives/
+/deprecated/
+/CHANGELOG.md

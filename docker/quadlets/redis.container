@@ -1,0 +1,22 @@
+# Podman Quadlet: Redis for Swedeb Celery task broker
+# Deploy to ~/.config/containers/systemd/ (rootless) or /etc/containers/systemd/ (root)
+
+[Unit]
+Description=Redis broker for Swedeb Celery workers
+
+[Container]
+Image=docker.io/redis:7-alpine
+ContainerName=swedeb-redis
+Network=swedeb-app.network
+PodmanArgs=--network-alias redis
+Volume=redis_data:/data
+
+# Persist data across restarts
+Exec=redis-server --appendonly yes
+
+[Service]
+Restart=always
+TimeoutStartSec=30
+
+[Install]
+WantedBy=default.target

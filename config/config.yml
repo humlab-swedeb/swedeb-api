@@ -1,31 +1,120 @@
+# NOTE: The following folder structure is assumed:
+# local /data corresponds to hosts corpus version 1.4.1 and metadata version 1.1.3
+# data
+# ├── metadata
+# │    ├── 1.1.3
+# │    │   ├── chair_mp.csv
+# │    │   ├── ...
+# │    │   ├── metadata_version
+# │    │   └── version
+# │    └── riksprot_metadata.v1.1.3.db
+# └── v1.4.1
+#      ├── cwb
+#      │   ├── lemma.corpus.cnt
+#      │   └── ...
+#      ├── config
+#      │   ├── config.yml  <-- THIS FILE
+#      ├── dehyphen
+#      │   └── word-frequencies.pkl
+#      ├── dehyphen_datadir -> /data/swedeb/v1.4.1/dehyphen
+#      ├── dtm
+#      │   ├── lemma
+#      │   └── text
+#      ├── rikdsdagen-records
+#      │   ├── 1867
+#      │   ├── ....
+#      │   ├── 202223
+#      │   ├── prot-ak.xml
+#      │   ├── prot-ek.xml
+#      │   └── prot-fk.xml
+#      ├── registry
+#      │   └── riksprot_corpus
+#      ├── speeches
+#      │   ├── tagged_frames_speeches_lemma.feather
+#      │   ├── tagged_frames_speeches_text.feather
+#      │   ├── text_speeches_base.zip
+#      │   └── text_speeches_dedent_dehyphen.zip
+#      ├── tagged_frames
+#      │   ├── 1867
+#      │   ├── ...
+#      │   ├── 202223
+#      │   ├── tag_config.yml
+#      │   └── version
+#      └── vrt
+#          ├── 1867.vrt.gz
+#          ├── ...
+#          └── 202223.vrt.gz
+# Note! Mount /data/v1.4.1 into the container as :/data to make this work
 
 metadata:
-  version: v1.1.0
-  filename: /data/swedeb/v1.1.0/riksprot_metadata.db
+  version: v1.1.3
+  filename: ./data/metadata/riksprot_metadata.v1.1.3.db
   github:
     user: swerik-project
     repository: riksdagen-persons
     path: data
 
-corpus:
-  version: v1.1.0
-  github:
-    user: swerik-project
-    repository: riksdagen-records
-    path: data
-
-
 cwb:
-  registry_dir: /usr/local/share/cwb/registry
-  corpus_name: RIKSPROT_1867_2020_V110
+  registry_dir: ./data/v1.4.1/registry
+  corpus_name: RIKSPROT_CORPUS
 
 dtm:
-  folder: /data/swedeb/v1.1.0/dtm/text
+  folder: ./data/v1.4.1/dtm/text
   tag: text
 
 vrt:
-  folder: /data/swedeb/v1.1.0/tagged_frames
+  folder: ./data/v1.4.1/tagged_frames
   tag: text
+
+speech:
+  bootstrap_corpus_folder: ./data/v1.4.1/speeches/bootstrap_corpus
+
+startup:
+  preload: false  # When true, all corpus indexes are eagerly loaded at app startup via CorpusLoader.preload()
+
+kwic:
+  use_multiprocessing: true     # Enabled when the current process may safely spawn child workers
+  num_processes: 8
+  num_shards: 24                # Year-range partitions; must be >= num_processes for load balancing
+  cut_off: 500000               # Maximum concordance hits fetched from CWB per query
+  download_wait_timeout_s: 300  # Seconds to wait for READY before download endpoint returns 503
+  stall_timeout_seconds: 600    # Fail the ticket when no shard finishes within this many seconds
+  max_runtime_seconds: 3300     # Fail the ticket when its shards run longer than this; also capped by the ticket lifetime
+
+ngrams:
+  partial_write_interval_seconds: 5  # Minimum seconds between partial-aggregate writes; the final result is always written
+  num_processes: 8              # Shard children per N-gram ticket
+  num_shards: 32                # Year-range partitions per N-gram ticket
+  stall_timeout_seconds: 600    # Fail the ticket when no shard finishes within this many seconds
+  max_runtime_seconds: 3300     # Fail the ticket when its shards run longer than this; also capped by the ticket lifetime
+
+celery:
+  broker_url: redis://redis:6379/0
+  result_backend: redis://redis:6379/0
+  worker_concurrency: 4
+  result_expires: 3600
+  default_queue: celery
+  multiprocessing_queue: multiprocessing
+  ngrams_queue: ngrams
+
+development:
+  celery_enabled: true
+
+cache:
+  result_ttl_seconds: 600
+  max_absolute_lifetime_seconds: 3600
+  copied_retrieval_url_ttl_seconds: 86400
+  cleanup_interval_seconds: 60
+  max_artifact_bytes: 2147483648
+  max_pending_jobs: 8
+  root_dir: /tmp/swedeb-kwic-cache
+  max_page_size: 200
+  artifact_cache_max_entries: 16
+  artifact_cache_max_bytes: 4294967296
+  sorted_positions_cache_max_entries: 64
+  ticket_poll_retry_after_seconds: 2
+  ticket_state_backend_url: redis://redis:6379/0
+  ticket_state_prefix: swedeb:ticket-state
 
 fastapi:
   origins:
@@ -34,6 +123,7 @@ fastapi:
 
 pdf_server:
   base_url: "https://pdf.swedeb.se/riksdagen-records-pdf/"
+  years_with_four_digit_nr_padding: ["199091", "199192", "199293", "199394"]
 
 mappings:
 
@@ -99,7 +189,7 @@ mappings:
       type: "decode"
       from_column: "pid"
       to_column: "name"
-    
+
     - table: "gender"
       type: "encode"
       from_column: "gender"
@@ -130,6 +220,12 @@ mappings:
       id_name: "pid"
 
 
+provenance:
+  records_repository_url: "https://github.com/swerik-project/riksdagen-records"
+  persons_repository_url: "https://github.com/swerik-project/riksdagen-persons"
+  frontend_url: "https://riksdagsdebatter.se"
+  corpus_version: "v1.4.1"
+
 display:
   speech_index:
     updates:
@@ -138,14 +234,16 @@ display:
         "X": "partilös"
       }
       name: { "": "metadata saknas" }
-      
+
   labels:
     speaker:
       unknown: Okänd
+    document_name:
+      unknown: Okänt
 
   headers:
     translations: {
       " man": " Män",
       "woman": "Kvinnor",
-      "unknown": "metadata saknas"
+      "unknown": "Okänt"
     }

@@ -1,3 +1,50 @@
+# NOTE: The following folder structure is assumed:
+# local /data corresponds to hosts corpus version 1.4.1 and metadata version 1.1.3
+# data
+# ├── metadata
+# │    ├── 1.1.3
+# │    │   ├── chair_mp.csv
+# │    │   ├── ...
+# │    │   ├── metadata_version
+# │    │   └── version
+# │    └── riksprot_metadata.v1.1.3.db
+# └── v1.4.1
+#      ├── cwb
+#      │   ├── lemma.corpus.cnt
+#      │   └── ...
+#      ├── config
+#      │   ├── config.yml  <-- THIS FILE
+#      ├── dehyphen
+#      │   └── word-frequencies.pkl
+#      ├── dehyphen_datadir -> /data/swedeb/v1.4.1/dehyphen
+#      ├── dtm
+#      │   ├── lemma
+#      │   └── text
+#      ├── rikdsdagen-records
+#      │   ├── 1867
+#      │   ├── ....
+#      │   ├── 202223
+#      │   ├── prot-ak.xml
+#      │   ├── prot-ek.xml
+#      │   └── prot-fk.xml
+#      ├── registry
+#      │   └── riksprot_corpus
+#      ├── speeches
+#      │   ├── tagged_frames_speeches_lemma.feather
+#      │   ├── tagged_frames_speeches_text.feather
+#      │   ├── text_speeches_base.zip
+#      │   └── text_speeches_dedent_dehyphen.zip
+#      ├── tagged_frames
+#      │   ├── 1867
+#      │   ├── ...
+#      │   ├── 202223
+#      │   ├── tag_config.yml
+#      │   └── version
+#      └── vrt
+#          ├── 1867.vrt.gz
+#          ├── ...
+#          └── 202223.vrt.gz
+# Note! Mount /data/v1.4.1 into the container as :/data to make this work
 
 metadata:
   version: v1.1.3
@@ -15,8 +62,8 @@ corpus:
     url: https://github.com/swerik-project/riksdagen-records.git
 
 cwb:
-  registry_dir: /data/swedeb/random_sample_10files/v1.1.0/registry
-  corpus_name: RIKSPROT_RANDOM_SAMPLE_10FILES_V110
+  registry_dir: /home/roger/source/swedeb/swedeb-api/tests/test_data/v1.4.1/registry
+  corpus_name: RIKSPROT_CORPUS
 
 dtm:
   folder: tests/test_data/v1.4.1/dtm/text
@@ -26,6 +73,56 @@ vrt:
   folder: tests/test_data/v1.4.1/tagged_frames
   tag: text
 
+speech:
+  bootstrap_corpus_folder: tests/test_data/v1.4.1/speeches/bootstrap_corpus
+
+startup:
+  preload: false
+
+kwic:
+  use_multiprocessing: true
+  num_processes: 8
+  num_shards: 24
+  cut_off: 200000
+  download_wait_timeout_s: 300
+  stall_timeout_seconds: 600
+  max_runtime_seconds: 3300
+
+ngrams:
+  partial_write_interval_seconds: 5
+  num_processes: 8
+  num_shards: 32
+  stall_timeout_seconds: 600
+  max_runtime_seconds: 3300
+
+celery:
+  broker_url: redis://redis:6379/0
+  result_backend: redis://redis:6379/0
+  worker_concurrency: 4
+  result_expires: 3600
+  default_queue: celery
+  multiprocessing_queue: multiprocessing
+  ngrams_queue: ngrams
+
+development:
+  celery_enabled: false
+
+cache:
+  result_ttl_seconds: 600
+  max_absolute_lifetime_seconds: 3600
+  copied_retrieval_url_ttl_seconds: 86400
+  cleanup_interval_seconds: 60
+  max_artifact_bytes: 2147483648
+  max_pending_jobs: 2
+  root_dir: /tmp/swedeb-kwic-cache-tests
+  max_page_size: 200
+  artifact_cache_max_entries: 16
+  artifact_cache_max_bytes: 4294967296
+  sorted_positions_cache_max_entries: 64
+  ticket_poll_retry_after_seconds: 2
+  ticket_state_backend_url: null
+  ticket_state_prefix: swedeb:test:ticket-state
+
 fastapi:
   origins:
     - http://localhost:8080
@@ -33,6 +130,7 @@ fastapi:
 
 pdf_server:
   base_url: "https://pdf.swedeb.se/riksdagen-records-pdf/"
+  years_with_four_digit_nr_padding: ["199091", "199192", "199293", "199394"]
 
 mappings:
 
@@ -98,7 +196,7 @@ mappings:
       type: "decode"
       from_column: "pid"
       to_column: "name"
-    
+
     - table: "gender"
       type: "encode"
       from_column: "gender"
@@ -137,10 +235,12 @@ display:
         "X": "partilös"
       }
       name: { "": "metadata saknas" }
-      
+
   labels:
     speaker:
       unknown: Okänd
+    document_name:
+      unknown: Okänt
 
   headers:
     translations: {
@@ -149,8 +249,14 @@ display:
       "unknown": "metadata saknas"
     }
 
+provenance:
+  records_repository_url: "https://github.com/swerik-project/riksdagen-records"
+  persons_repository_url: "https://github.com/swerik-project/riksdagen-persons"
+  frontend_url: "https://riksdagsdebatter.se"
+  corpus_version: "v1.4.1"
+
 global:
   corpus:
-    folder: /data/riksdagen_corpus_data/riksdagen-records/data
+    folder: /data/swerik/riksdagen-records/data
   metadata:
-    folder: /data/riksdagen_corpus_data/riksdagen-persons/data
+    folder: /data/swerik/riksdagen-persons/data

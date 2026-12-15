@@ -1,162 +1,169 @@
-# Environment Management and Deployment Strategy
+# Docker Image Build
 
-This project utilizes Docker and Docker Compose to manage different environments: Development, Staging, and Production. This document outlines the setup and deployment process for each.
+This directory contains the runtime files that are copied into the API image.
 
-## Core Principles
+The image build is driven by:
 
-*   **Consistency:** The Docker build process aims to be as consistent as possible across all environments.
-*   **Configuration via Environment Variables:** Application behavior, connection strings, image tags, and network names are primarily controlled by environment variables, managed through XYX.envXYX files specific to each environment.
-*   **Single XYXdocker-compose.ymlXYX:** We use a single XYXdocker-compose.ymlXYX file that is parameterized by environment variables.
+- [Dockerfile](Dockerfile) - Multi-stage container build definition
+- [.github/scripts/build-and-push-image.sh](../.github/scripts/build-and-push-image.sh) - Shared build script used by CI/CD
 
-## Environment Setup
+## Directory Structure
 
-### 1. Environment Files (XYX.envXYX files)
+```
+docker/
+├── Dockerfile              # Container build definition
+├── README.md               # This file
+├── .dockerignore           # Files excluded from build context
+├── compose.yml             # Production Docker Compose configuration
+├── main.py                 # FastAPI app entry point (copied into image)
+├── entrypoint.sh           # Container startup script (copied into image)
+├── test-network.sh         # Network diagnostics script (copied into image)
+├── .env                    # Environment variables for compose.yml
+├── wheels/                 # Temporary directory for Python wheels (build artifact)
+└── quadlets/               # Podman quadlet definitions for production deployment
+```
 
-Environment-specific configurations are managed using XYX.envXYX files. You will need to create these based on the provided examples. These files are typically gitignored to prevent committing sensitive or environment-specific data.
+**Build Context:** All Docker builds use this `docker/` directory as the build context, not the repository root. This means `COPY` commands in the Dockerfile reference paths relative to this directory.
 
-*   XYX.env.developmentXYX: For local development.
-*   XYX.env.stagingXYX: For the staging environment.
-*   XYX.env.productionXYX: For the production environment.
+## What The Image Contains
 
-**Example structure of an environment file (e.g., XYX.env.developmentXYX):**
-XYZXYZXYZdotenv
-# Environment identifier
-SWEDEB_ENVIRONMENT=development
+The build process does this:
 
-# Docker Image Configuration
-SWEDEB_IMAGE_NAME=your-repo/swedeb-api # Or just swedeb-api if building locally
-SWEDEB_IMAGE_TAG=dev-latest
-SWEDEB_BACKEND_TAG=dev-latest # Build arg for Dockerfile
-SWEDEB_FRONTEND_TAG=dev     # Build arg for Dockerfile
-# NODE_VERSION=20           # Build arg for Dockerfile, if needed
+1. Builds a wheel from the `swedeb-api` repository root with `uv build`.
+2. Writes that wheel to the temporary `docker/wheels/` directory.
+3. Builds the image from [Dockerfile](Dockerfile).
+4. Copies the built wheel plus the runtime files in this directory into the image.
+5. **Downloads and bakes frontend assets into the image** at `/app/public` during build.
 
-# Docker Compose Runtime Configuration
-SWEDEB_CONTAINER_NAME=swedeb_api
-SWEDEB_HOST_PORT=8094      # Port on the host machine
-SWEDEB_PORT=8092           # Port the application listens on inside the container
-SWEDEB_NETWORK_NAME=swedeb_development_network # Actual Docker network name
+At runtime:
 
-# Application Specific Configuration
-SWEDEB_CONFIG_PATH=config/config_development.yml
-SWEDEB_DATA_FOLDER=./data_dev # Local path for development data
-SWEDEB_METADATA_FILENAME=./metadata/dev_metadata.db # Example
-METADATA_VERSION=dev # Example
-# ... other application-specific variables
-XYZXYZXYZ
-*(Ensure you have corresponding XYX.env.stagingXYX and XYX.env.productionXYX files with appropriate values.)*
+- [entrypoint.sh](entrypoint.sh) starts the container
+- [main.py](main.py) exposes the FastAPI app for `uvicorn`.
 
-### 2. XYXdocker-compose.ymlXYX
 
-Our XYXdocker-compose.ymlXYX is designed to read variables from an environment-specific XYX.envXYX file determined by the XYXSWEDEB_ENVIRONMENTXYX variable.
+**Note:** Frontend is bundled into the image during build. This eliminates runtime download complexity, works with ReadOnly containers, and ensures consistent deployments. Frontend version is controlled via the `FRONTEND_VERSION` build argument (defaults to `staging`). For compatibility, `FRONTEND_VERSION=staging|test` now resolves to the frontend release tags `frontend-staging|frontend-test` while keeping the asset names `frontend-staging.tar.gz|frontend-test.tar.gz`.
 
-Key parts of XYXdocker-compose.ymlXYX:
-XYZXYZXYZyaml
-# docker-compose.yml (snippet)
-version: '3.8'
+## GitHub Actions Workflow
 
-services:
-  swedeb_api:
-    build:
-      context: .
-      args: # Populated from the loaded .env.<environment> file
-        SWEDEB_PORT: "${SWEDEB_PORT}"
-        SWEDEB_BACKEND_TAG: "${SWEDEB_BACKEND_TAG}"
-        # ... other build args
-    image: "${SWEDEB_IMAGE_NAME}:${SWEDEB_IMAGE_TAG}"
-    container_name: "${SWEDEB_CONTAINER_NAME}-${SWEDEB_ENVIRONMENT}"
-    env_file:
-      - ".env.${SWEDEB_ENVIRONMENT}" # Loads the specific .env file
-    # ... other service configurations
-    networks:
-      - swedeb_app_network
+The repository has two image-building workflows:
 
-networks:
-  swedeb_app_network:
-    name: "${SWEDEB_NETWORK_NAME}" # Actual network name from .env.<environment>
-    driver: bridge
-XYZXYZXYZ
+- [test.yml](../.github/workflows/test.yml): on pushes to `test`, builds and pushes test tags.
+- [staging.yml](../.github/workflows/staging.yml): on pushes to `staging`, builds and pushes staging tags.
 
-## Deployment Workflows
+The [release.yml](../.github/workflows/release.yml) workflow runs `semantic-release` on pushes to `main` and builds no image.
 
-### A. Development Environment
+The test and staging workflows call the shared script:
 
-Typically run on a developer's local machine.
+- [.github/scripts/build-and-push-image.sh](../.github/scripts/build-and-push-image.sh)
 
-1.  **Prerequisites:**
-    *   Git, Docker, and Docker Compose installed.
-    *   Repository cloned.
-2.  **Setup:**
-    *   Create or copy the XYX.env.developmentXYX file in the project root.
-    *   Populate it with your local development settings (e.g., local paths for XYXSWEDEB_DATA_FOLDERXYX).
-3.  **Running:**
-    XYZXYZXYZbash
-    # Set the environment context
-    export SWEDEB_ENVIRONMENT=development
+That script:
 
-    # Build (if needed) and start services
-    docker-compose up --build -d
+- derives tags from the requested environment and version
+- builds the wheel into `docker/wheels/`
+- runs `docker build` from the `docker/` directory
+- pushes tags to `ghcr.io` unless `SKIP_PUSH=1`
 
-    # To stop
-    docker-compose down
-    XYZXYZXYZ
-    Alternatively, use a Makefile target:
-    XYZXYZXYZbash
-    make up-dev
-    XYZXYZXYZ
+## Local Testing
 
-### B. Staging Environment
+### Prerequisites
 
-Deployed to a dedicated staging server for testing and validation before production.
+- Docker or Podman
+- `uv` for Python package management
+- `act` if you want to run GitHub Actions workflows locally
+- A GitHub token for `act` to fetch actions or log in to GHCR
 
-1.  **Trigger:**
-    *   Deployment to staging is typically initiated manually via a GitHub Actions XYXworkflow_dispatchXYX trigger or automatically on pushes/merges to a specific staging branch (e.g., XYXrelease/*XYX or a dedicated XYXstagingXYX branch).
-2.  **Process (GitHub Action XYXstaging-deploy.ymlXYX):**
-    *   The GitHub Action workflow is triggered.
-    *   It checks out the specified commit/branch.
-    *   It builds the Docker image, tagging it appropriately for staging (e.g., XYXyour-ghcr-repo/swedeb-api:staging-latestXYX or XYXyour-ghcr-repo/swedeb-api:staging-<commit-sha>XYX).
-    *   It pushes the image to GitHub Container Registry (GHCR).
-    *   It connects to the staging server via SSH (using secrets for credentials).
-    *   On the staging server, it:
-        *   Ensures the XYXdocker-compose.ymlXYX is up-to-date.
-        *   Ensures an XYX.env.stagingXYX file is present and correctly configured (this file might be managed on the server or its content injected via GitHub Actions secrets).
-        *   Sets the XYXSWEDEB_ENVIRONMENT=stagingXYX variable.
-        *   Pulls the new Docker image from GHCR.
-        *   Runs XYXdocker-compose -f docker-compose.yml --env-file .env.staging up -d --remove-orphansXYX (or similar, ensuring it reads the XYX.env.stagingXYX by setting XYXSWEDEB_ENVIRONMENTXYX before the compose command).
-3.  **Manual Fallback (if needed):**
-    *   SSH into the staging server.
-    *   Set XYXexport SWEDEB_ENVIRONMENT=stagingXYX.
-    *   Pull the latest image: XYXdocker pull your-ghcr-repo/swedeb-api:staging-tagXYX.
-    *   Update XYXSWEDEB_IMAGE_TAGXYX in XYX.env.stagingXYX if necessary.
-    *   Run XYXdocker-compose up -dXYX.
+### CI/CD Build Script (Recommended)
 
-### C. Production Environment
+The most reliable way to test the build locally is to run the same script that GitHub Actions uses:
 
-Deployed to the live production server.
+```bash
+# Build without pushing to registry
+SKIP_PUSH=1 \
+GITHUB_REPOSITORY=humlab-swedeb/swedeb-api \
+./.github/scripts/build-and-push-image.sh "$(uv version | awk '{print $NF}')" staging
+```
 
-1.  **Trigger:**
-    *   Deployment to production is typically automated and triggered by:
-        *   Pushing a new Git tag (e.g., XYXv1.0.0XYX).
-        *   Merging changes into the XYXmainXYX branch.
-2.  **Process (GitHub Action XYXproduction-deploy.ymlXYX or XYXrelease.ymlXYX):**
-    *   The GitHub Action workflow is triggered.
-    *   It checks out the specific tag/commit from the XYXmainXYX branch.
-    *   It builds the Docker image, tagging it with the version and XYXlatestXYX (e.g., XYXyour-ghcr-repo/swedeb-api:v1.0.0XYX and XYXyour-ghcr-repo/swedeb-api:prod-latestXYX).
-    *   It pushes the image(s) to GHCR.
-    *   It connects to the production server(s) via SSH.
-    *   On the production server, it performs a similar sequence to staging:
-        *   Ensures XYXdocker-compose.ymlXYX and XYX.env.productionXYX are correct.
-        *   Sets XYXSWEDEB_ENVIRONMENT=productionXYX.
-        *   Pulls the new production-tagged Docker image.
-        *   Runs XYXdocker-compose -f docker-compose.yml --env-file .env.production up -d --remove-orphansXYX.
-        *   May include additional steps like database migrations, health checks, or rolling updates if applicable.
+This script:
+- Builds the Python wheel from the repo root
+- Downloads frontend assets for the specified environment
+- Builds the Docker image from the `docker/` directory
+- Tags the image locally (does not push when `SKIP_PUSH=1`)
 
-## Managing Configuration Files on Servers
+You can replace `staging` with `test` or `production` to test different frontend versions.
 
-*   **XYXdocker-compose.ymlXYX**: Can be checked into Git and pulled onto the server, or copied via XYXscpXYX during deployment.
-*   **XYX.env.<environment>XYX files**:
-    *   **Option 1 (Recommended for security):** Do not commit these to Git if they contain secrets.
-        *   Create them manually on the server.
-        *   Or, use a secrets management system (like HashiCorp Vault, or GitHub Actions encrypted secrets for CI/CD) to inject their content during deployment. For GitHub Actions, you can store the *content* of the XYX.envXYX file as a secret and write it to the server.
-    *   **Option 2 (If no sensitive data):** Commit template/example files (XYX.env.exampleXYX) and copy/rename them on the server, then populate values.
+### Manual Build
 
-This strategy provides a clear path for code from development to production, leveraging Docker for consistency and GitHub Actions for automation where appropriate.
+If you prefer to build manually:
+
+```bash
+cd docker
+
+# Build the wheel
+(cd .. && uv build --wheel --out-dir docker/wheels)
+
+# Build the image
+docker build \
+  --build-arg FRONTEND_VERSION=staging \
+  -t swedeb-api:local \
+  .
+```
+
+**Note:** This requires manually managing frontend download and wheel building.
+
+### Running the Image Locally
+
+After building, you can run the container locally:
+
+```bash
+docker run --rm -p 8092:8000 \
+  -v /path/to/data:/data:ro \
+  -v /path/to/config.yml:/config/config.yml:ro \
+  swedeb-api:local
+```
+
+Then access:
+- **Frontend UI**: http://localhost:8092/public/index.html#/
+- **API Docs**: http://localhost:8092/docs
+- **API Endpoints**: http://localhost:8092/v1/
+
+### Deprecated Local Testing Workflow
+
+Previous comprehensive local testing scripts (`test-local.sh`, `build-local-image.sh`, etc.) have been removed pending redesign. See the archived [local container testing workflow](../docs/archive/LOCAL-CONTAINER-TESTING-WORKFLOW.md) for historical context.
+
+## Testing With `act`
+
+`act` is useful for validating workflow wiring locally. For this repository, `test.yml` and `staging.yml` are the practical workflows to run with `act`.
+
+### Dry-Run A Workflow
+
+This checks the workflow structure without executing containers:
+
+```bash
+act -n workflow_dispatch \
+  -W .github/workflows/staging.yml \
+  -s GITHUB_TOKEN="$(gh auth token)"
+```
+
+### Run A Workflow Locally Without Pushing
+
+To execute the staging workflow locally while still preventing image push:
+
+```bash
+act workflow_dispatch \
+  -W .github/workflows/staging.yml \
+  -a <your-github-username> \
+  --env SKIP_PUSH=1 \
+  -s GITHUB_TOKEN="$(gh auth token)" \
+  -s CWB_REGISTRY_TOKEN=<github-pat-with-read-packages>
+```
+
+Notes:
+
+- `SKIP_PUSH=1` is consumed by [.github/scripts/build-and-push-image.sh](../.github/scripts/build-and-push-image.sh), so the workflow can build locally without publishing tags.
+- `-a <your-github-username>` matters because the workflow uses `github.actor` during `docker login`.
+- `CWB_REGISTRY_TOKEN` is the safer option when the build needs authenticated access to `ghcr.io/humlab/cwb-container`.
+- If you only want to validate the workflow definition, prefer `act -n`.
+
+### About `release.yml`
+
+You can inspect [release.yml](../.github/workflows/release.yml) with `act -n`, but a full local run is usually not worth it because it expects `semantic-release`, repository history, and release credentials to behave like GitHub.

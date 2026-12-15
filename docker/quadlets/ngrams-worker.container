@@ -1,0 +1,44 @@
+# Podman Quadlet: Dedicated Celery worker for N-gram tickets
+
+[Unit]
+Description=Swedeb N-gram Worker
+Requires=redis.service
+After=redis.service
+BindsTo=redis.service
+PartOf=redis.service
+
+[Container]
+Image=localhost/swedeb-api:staging
+ContainerName=swedeb-ngrams-worker
+Network=swedeb-app.network
+
+# Mount same data volumes as the API container
+Volume=%h/data/v1.4.1:/data:ro
+Volume=%h/configuration/secrets/config.yml:/app/config/config.yml:ro
+
+# Share the ticket result cache with the API container so results are visible to both
+Tmpfs=/tmp:rw,nosuid,nodev,exec,size=1G
+Volume=swedeb-kwic-cache:/tmp/swedeb-kwic-cache:rw
+
+# Dedicated solo worker for N-gram tickets, so a long N-gram ticket cannot hold up KWIC tickets.
+# Queue name must stay aligned with config.yml celery.ngrams_queue.
+Exec=celery -A api_swedeb.celery_tasks worker --loglevel=info --pool=solo --concurrency=1 --queues=ngrams
+
+# Run an init process as PID 1. Without it Celery is PID 1 and never reaps orphaned
+# processes (for example shells started by CQP in pool children), which pile up as zombies.
+RunInit=true
+
+Environment=SWEDEB_CONFIG_PATH=/app/config/config.yml
+EnvironmentFile=%h/configuration/secrets/.env
+
+# Security hardening — mirrors app.container settings
+NoNewPrivileges=true
+DropCapability=all
+ReadOnly=true
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

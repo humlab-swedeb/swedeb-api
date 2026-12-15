@@ -1,3 +1,7 @@
+# Runs semantic-release on pushes to main: it picks the next version from Conventional Commits,
+# commits the version bump and CHANGELOG.md, tags the commit v<version> and creates the GitHub
+# release. It builds and pushes no image. The standalone build on the deploy server builds from
+# the tag (BACKEND_TAG=v<version>); see docs/RELEASE_RUNBOOK.md.
 name: Release Backend
 
 on:
@@ -11,8 +15,7 @@ jobs:
     name: Build, Version, and Release
     runs-on: ubuntu-latest
     permissions:
-      contents: write      # to push tags and update changelog
-      packages: write      # to push to ghcr.io
+      contents: write      # to push the release commit and tag
       issues: write        # to comment on issues
       pull-requests: write # to comment on PRs
       
@@ -33,10 +36,10 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.13'
   
-      - name: Install Python build tools
-        run: pipx install poetry
+      - name: Install uv
+        run: pipx install uv
 
       - name: Install semantic-release using project setup
         run: npm ci
@@ -47,9 +50,4 @@ jobs:
       - name: Run semantic-release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # These are used by the publish-docker.sh script
-          DOCKER_USERNAME: ${{ github.actor }}
-          DOCKER_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-          # PAT with read:packages for cross-org access to humlab/cwb-container
-          CWB_REGISTRY_TOKEN: ${{ secrets.CWB_REGISTRY_TOKEN }}
         run: npx semantic-release
