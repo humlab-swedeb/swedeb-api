@@ -1,12 +1,14 @@
 """Unit tests for MetadataService."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 
 from api_swedeb.api.services.corpus_loader import CorpusLoader
 from api_swedeb.api.services.metadata_service import MetadataService
+from api_swedeb.core.configuration.inject import ConfigStore
 from api_swedeb.core.person_codecs import PersonCodecs
+from api_swedeb.schemas.metadata_schema import DataVersionInfo
 
 
 class TestMetadataServiceInitialization:
@@ -268,3 +270,32 @@ class TestMetadataServiceIntegration:
         assert "chamber_abbrev" in chambers.columns
         assert "office_type" in offices.columns
         assert "sub_office_type" in sub_offices.columns
+
+
+class TestGetDataVersionInfo:
+    """Tests for get_data_version_info method."""
+
+    def test_returns_versions_and_urls_from_config(self):
+        store = ConfigStore()
+        store.configure_context(
+            source={
+                "metadata": {"version": "v1.3.0"},
+                "provenance": {
+                    "corpus_version": "v1.7.0",
+                    "records_repository_url": "https://example.org/records",
+                    "persons_repository_url": "https://example.org/persons",
+                },
+            },
+            env_prefix=None,
+        )
+        service = MetadataService(MagicMock(spec=CorpusLoader))
+
+        with patch("api_swedeb.core.configuration.inject.get_config_store", return_value=store):
+            info = service.get_data_version_info()
+
+        assert info == DataVersionInfo(
+            corpus_version="v1.7.0",
+            metadata_version="v1.3.0",
+            records_repository_url="https://example.org/records",
+            persons_repository_url="https://example.org/persons",
+        )

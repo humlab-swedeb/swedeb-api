@@ -134,3 +134,12 @@ def test_ngrams_isolate_bug_69(fastapi_client):
         f"/{version}/tools/ngrams/sverige?width=3&target=lemma&mode=sliding&sort_by=year_title&sort_order=asc"
     )
     assert response.status_code == status.HTTP_200_OK
+
+
+def test_metadata_version_endpoint_returns_configured_versions(fastapi_client):
+    response = fastapi_client.get(f"/{version}/metadata/version")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert set(body) == {"corpus_version", "metadata_version", "records_repository_url", "persons_repository_url"}
+    assert body["corpus_version"] and body["metadata_version"]

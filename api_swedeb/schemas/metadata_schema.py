@@ -81,3 +81,10 @@ class SpeakerItem(BaseModel):
 
 class SpeakerResult(BaseModel):
     speaker_list: List[SpeakerItem]
+
+
+class DataVersionInfo(BaseModel):
+    corpus_version: str
+    metadata_version: str
+    records_repository_url: str
+    persons_repository_url: str
