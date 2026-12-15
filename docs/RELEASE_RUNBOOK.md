@@ -98,7 +98,7 @@ There is no image to back up. Install the units, run `systemctl --user start red
    podman exec swedeb-api cat /app/public/.frontend_version
    ```
 
-   It names the selected version or ref, not the exact commit. Compare it with the frontend commit you recorded in step 3.
+   It names the selected version or ref, not the exact commit. Compare it with the `FRONTEND_TAG` selected in step 3; keep the commit you recorded there as build provenance.
 3. Check Redis with `podman exec swedeb-redis redis-cli ping`. Look for `ready.` in all three worker journals.
 4. Open `/docs` and the frontend at `/` on the target URL.
 5. Work through the [smoke-test checklist](./checklists/SMOKE_TEST_CHECKLIST.md), including small ticketed KWIC, N-gram and speeches queries and a bulk download.
