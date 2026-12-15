@@ -8,8 +8,10 @@ The status reflects proposal-tree placement: root-level proposals are **Proposed
 
 | Proposal | Status | Decision summary |
 |---|---|---|
+| [Cost-Based Admission and Routing for KWIC and N-Gram Queries](./QUERY_COST_ADMISSION.md) | Proposed | Classify submissions by DTM estimate and run expensive N-gram tickets on a separate bounded worker with a pending limit; reject the most expensive queries only under heavy load, as a temporary 429. |
 | [Download metadata documentation](./DOWNLOAD_METADATA_DOCUMENTATION.md) | Proposed | Keep `manifest.json` as the machine-readable record and add backend-generated human-readable download provenance without wrapping JSONL or CSV exports. |
-| [Query Execution Architecture for KWIC and N-Gram](./QUERY_EXECUTION_ARCHITECTURE/QUERY_EXECUTION_ARCHITECTURE.md) | Proposed | Profile the N-gram path first and finish the remaining on-demand optimizations; then decide result reuse, a host budget, cost classes and fair N-gram scheduling from measurements. Service-wide cost records (#453) are on hold. |
+| [Query Execution Architecture for KWIC and N-Gram](./QUERY_EXECUTION_ARCHITECTURE/QUERY_EXECUTION_ARCHITECTURE.md) | Proposed | Profile the N-gram path first (separate profiling proposal) and finish the remaining on-demand optimizations; then decide result reuse, a host budget and fair N-gram scheduling from measurements. Service-wide cost records (#453) are on hold. |
+| [Reusable Profiling Scripts for Critical Query Paths](./PROFILING_CRITICAL_PATHS.md) | Proposed | Add one small time-and-memory measurement helper and a few scripts for critical paths, starting with the N-gram ticket path and large-result serving; record per-stage allocations, not only peaks. No profiling framework. |
 | [Split N-Gram Compute And Display Forms](./N_GRAM_SPLIT_COMPUTE_DISPLAY_FORM.md) | Proposed | Ignore delimiters when counting n-grams while preserving the original surface form for display and downloads. |
 | [Speech Archive Generator CLI](./SPEECH_ARCHIVE_GENERATE_SCRIPT.md) | Proposed | Add a CLI for generating filtered, self-contained speech archives using existing search and archive services. |
 

@@ -116,7 +116,7 @@ Before handing a deployed or locally staged build to testers, run the [manual sm
 
 Pull requests run the [AI Instructions Check](../.github/workflows/instructions-check.yml). It checks that generated Claude rules match their sources and that paths referenced in instruction files exist. Run the same checks locally with `make check-claude-rules check-instruction-refs`.
 
-[test.yml](../.github/workflows/test.yml) and [staging.yml](../.github/workflows/staging.yml) build and push images. [release.yml](../.github/workflows/release.yml) runs semantic-release and builds a production image if a release is published. Despite its filename, `test.yml` is an image-build workflow for the `test` branch. None of these workflows runs the pytest suite, so run the relevant tests locally before merge or promotion.
+[test.yml](../.github/workflows/test.yml) and [staging.yml](../.github/workflows/staging.yml) build and push images. [release.yml](../.github/workflows/release.yml) runs semantic-release and builds no image. Despite its filename, `test.yml` is an image-build workflow for the `test` branch. None of these workflows runs the pytest suite, so run the relevant tests locally before merge or promotion.
 
 ## Troubleshooting and Common Pitfalls
 

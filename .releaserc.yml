@@ -72,24 +72,24 @@ plugins:
         > All notable changes to this project will be documented in this file
 
   - - "@semantic-release/exec"
-    - prepareCmd: "./.github/scripts/prepare-release-assets.sh ${nextRelease.version}"
+    - prepareCmd: "./.github/scripts/sync-version.sh ${nextRelease.version}"
 
-  # Creates the GitHub Release and uploads the .whl as an artifact.
+  # Creates the GitHub Release with notes. It carries no wheel: the standalone build builds its own.
+  # To attach one again, run .github/scripts/build-wheel.sh before this plugin and add
+  # `assets: [{path: "dist/*.whl", label: "Python Package (.whl)"}]`.
   - - "@semantic-release/github"
     - addReleases: bottom
-      # Updated asset path to point to the Python wheel
-      assets:
-        - path: "dist/*.whl"
-          label: "Python Package (.whl)"
       successComment: false
       failTitle: false
 
-  # Commits the version bump in pyproject.toml and the updated CHANGELOG.md.
+  # Commits the version bump (written by sync-version.sh) and the updated CHANGELOG.md. The release
+  # tag points at this commit, so building the tag yields the released version.
   - - "@semantic-release/git"
     - assets:
         - CHANGELOG.md
         - pyproject.toml
-        - .bumpversion.cfg
+        - uv.lock
+        - api_swedeb/__init__.py
       message: |
         chore(release): ${nextRelease.version} [skip ci]
 

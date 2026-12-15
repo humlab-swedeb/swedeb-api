@@ -24,5 +24,6 @@ Keep endpoint-by-endpoint API reference out of all of them; the generated OpenAP
 | `docs/proposals/` | Design proposals, phase plans and task plans. Read `.github/instructions/proposal-document-structure.instructions.md` and `.github/instructions/proposal-writing-guide.instructions.md` before editing. Proposal diagrams move to `DIAGRAMS.md` once implemented. |
 | `docs/templates/` | `PROPOSAL_TEMPLATE.md` for new proposals. |
 | `docs/checklists/` | Post-deployment checklists (`SMOKE_TEST_CHECKLIST.md`). |
+| `docs/RELEASE_RUNBOOK.md` | Step-by-step runbook for releasing the backend and frontend and deploying on the standalone host. Companion to `OPERATIONS.md`; keep it consistent with that file and the standalone Makefile. |
 | `docs/FAQ.md` | Operator questions and commands for deployed environments. |
 | `docs/archive/` | Historical reference only. |

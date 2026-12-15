@@ -10,6 +10,7 @@ name: "GitHub Workflow"
 - Prefer one atomic Conventional Commit unless the user explicitly asks to split commits.
 - Use commit format `<type>(<scope>): <description>` with imperative mood, lowercase description, no trailing period, and subject under 72 characters.
 - Include `Closes #<issue>` or `Fixes #<issue>` when the commit should close the related issue.
+- In pull request bodies, link an issue with a plain `Closes #<issue>` or `Refs #<issue>` line. Do not explain when or whether the issue closes; pull requests into `dev` do not close issues, so close the issue yourself after the merge when asked.
 - For issue creation, keep the body concise with three sections: `Problem`, `Solution`, and `Files`.
 - If `gh issue create` is needed, prefer `--body-file - <<'EOF'` to avoid shell substitution problems.
 - Use the repository's feature-branch-to-`dev` flow. Promotions proceed sequentially from `dev` to `staging` and then `main`; `test` is not part of the order. Do not treat a promotion as an ordinary feature PR.

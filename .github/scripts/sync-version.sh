@@ -19,6 +19,10 @@ is_semver() {
   fi
 }
 
+# Writes the release version into pyproject.toml, uv.lock and api_swedeb/__init__.py so that the
+# release commit that semantic-release tags carries it. Called from .releaserc.yml (prepareCmd).
+# Building a wheel is a separate step: see build-wheel.sh.
+
 # Defines a function to synchronize the version in pyproject.toml and __init__.py.
 sync_version() {
   local new_version="$1"
@@ -67,11 +71,6 @@ if ! is_semver "$VERSION"; then
   exit 1
 fi
 
-echo "--- Preparing release assets for version ${VERSION} ---"
+echo "--- Syncing version ${VERSION} ---"
 
 sync_version "$VERSION"
-
-echo "info: Building Python wheel..."
-uv build
-
-echo "info: Assets prepared successfully in dist/ directory."
