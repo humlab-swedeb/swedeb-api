@@ -14,7 +14,7 @@ While the GHCR image workflows are disabled, a GitHub release does not deploy an
 ## 1. Release the frontend
 
 1. Merge the feature PRs into `dev`.
-2. Open a PR from `dev` into `staging` and merge it. The [release workflow](https://github.com/humlab-swedeb/swedeb_frontend/blob/dev/.github/workflows/ci-ghcr.yml) replaces the rolling pre-release `frontend-staging` and its tarball. Nothing on the host consumes that tarball. A staging deploy builds from the `staging` branch with `FRONTEND_TAG=staging`.
+2. Open a PR from `dev` into `staging` and merge it. The frontend release workflow does not run on `staging`, and no tarball is published. A staging deploy builds from the `staging` branch with `FRONTEND_TAG=staging`.
 3. For a versioned release, open a PR from `staging` into `main` and merge it. The workflow runs semantic-release on `main`. It commits the updated `CHANGELOG.md`, tags the commit `v<VERSION>` and creates the GitHub release with notes. It attaches no tarball. If no commit warrants a release, it creates no tag.
 4. Check that the workflow run succeeded and that the `v<VERSION>` tag exists on the [releases page](https://github.com/humlab-swedeb/swedeb_frontend/releases). If the run fails when pushing, check that `main` allows the workflow to push the release commit and tag.
 5. Merge `main` back into `dev` so the changelog does not drift.
@@ -44,6 +44,8 @@ The release builds no image and attaches no wheel. The `staging.yml` workflow st
 3. Record the backend and frontend commits it prints. `EXPECT_COMMIT` checks only the backend, so confirm the frontend commit yourself.
 
 ## 4. Update the Quadlet units (only if they changed)
+
+Before installing units, make sure `~/data/current` points at the corpus folder to serve: `ln -sfn <corpus version> ~/data/current`. The units mount it as `/data`, and a missing path stops the containers from starting. A new corpus version needs only this link, the matching `config.yml` versions and a restart, not a unit change.
 
 1. `make fetch-quadlet` downloads the units from `SOURCE_REF` (default `staging`) into `~/configuration/quadlets`. It stops if that repository has uncommitted changes.
 2. Review the diff. Keep host-specific values.
