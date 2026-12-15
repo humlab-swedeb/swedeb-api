@@ -79,6 +79,9 @@ plugins:
   # `assets: [{path: "dist/*.whl", label: "Python Package (.whl)"}]`.
   - - "@semantic-release/github"
     - addReleases: bottom
+      # GitHub rejects release bodies over 125000 characters, which the first release (~950
+      # commits) exceeds. The full notes stay in CHANGELOG.md.
+      releaseBodyTemplate: "<%= nextRelease.notes.length > 120000 ? nextRelease.notes.slice(0, 120000) + '\\n\\n... Notes truncated; see CHANGELOG.md.' : nextRelease.notes %>"
       successComment: false
       failTitle: false
 
@@ -90,7 +93,6 @@ plugins:
         - pyproject.toml
         - uv.lock
         - api_swedeb/__init__.py
-      message: |
-        chore(release): ${nextRelease.version} [skip ci]
-
-        ${nextRelease.notes}
+      # The notes are in CHANGELOG.md and the GitHub release. Putting them in the commit message
+      # fails with E2BIG on a release that covers many commits (the first one covered ~950).
+      message: "chore(release): ${nextRelease.version} [skip ci]"
