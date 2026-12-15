@@ -45,6 +45,8 @@ The release builds no image and attaches no wheel. The `staging.yml` workflow st
 
 ## 4. Update the Quadlet units (only if they changed)
 
+Before installing units, make sure `~/data/current` points at the corpus folder to serve: `ln -sfn <corpus version> ~/data/current`. The units mount it as `/data`, and a missing path stops the containers from starting. A new corpus version needs only this link, the matching `config.yml` versions and a restart, not a unit change.
+
 1. `make fetch-quadlet` downloads the units from `SOURCE_REF` (default `staging`) into `~/configuration/quadlets`. It stops if that repository has uncommitted changes.
 2. Review the diff. Keep host-specific values.
 3. Commit the result in `~/configuration`.
