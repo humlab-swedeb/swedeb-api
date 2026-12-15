@@ -160,4 +160,5 @@ Redis uses append-only persistence on `redis_data` to survive restarts. That vol
 ## Related Resources
 
 - [Quadlet units](../docker/quadlets/) and [standalone build and deploy tooling](../docker/standalone/)
+- [Release and deployment runbook](./RELEASE_RUNBOOK.md): step-by-step release of the backend and frontend and rollout on the standalone host
 - [Smoke-test checklist](./checklists/SMOKE_TEST_CHECKLIST.md) and [developer guide](./DEVELOPMENT.md)
