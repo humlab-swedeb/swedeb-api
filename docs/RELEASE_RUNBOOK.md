@@ -14,13 +14,12 @@ While the GHCR image workflows are disabled, a GitHub release does not deploy an
 ## 1. Release the frontend
 
 1. Merge the feature PRs into `dev`.
-2. Open a PR from `dev` into `staging` and merge it. The [release workflow](https://github.com/humlab-swedeb/swedeb_frontend/blob/staging/.github/workflows/ci-ghcr.yml) replaces the rolling pre-release `frontend-staging` (`frontend-staging.tar.gz`).
-3. For a versioned release, open a PR from `staging` into `main` and merge it. semantic-release derives `v<VERSION>` from the Conventional Commits and attaches `frontend-<VERSION>.tar.gz`.
-4. Check the [releases page](https://github.com/humlab-swedeb/swedeb_frontend/releases). Confirm the workflow run succeeded and the tarball is attached. A tag alone does not prove publication.
+2. Open a PR from `dev` into `staging` and merge it. The [release workflow](https://github.com/humlab-swedeb/swedeb_frontend/blob/dev/.github/workflows/ci-ghcr.yml) replaces the rolling pre-release `frontend-staging` and its tarball. Nothing on the host consumes that tarball. A staging deploy builds from the `staging` branch with `FRONTEND_TAG=staging`.
+3. For a versioned release, open a PR from `staging` into `main` and merge it. The workflow runs semantic-release on `main`. It commits the updated `CHANGELOG.md`, tags the commit `v<VERSION>` and creates the GitHub release with notes. It attaches no tarball. If no commit warrants a release, it creates no tag.
+4. Check that the workflow run succeeded and that the `v<VERSION>` tag exists on the [releases page](https://github.com/humlab-swedeb/swedeb_frontend/releases). If the run fails when pushing, check that `main` allows the workflow to push the release commit and tag.
+5. Merge `main` back into `dev` so the changelog does not drift.
 
-The standalone build does not download these tarballs. It builds the SPA from the frontend Git ref in `FRONTEND_TAG`. The pushes above make that ref ready; they do not publish anything the host consumes.
-
-If the workflow fails at install, check its Node and pnpm pins first. The workflow pins Node 20 and pnpm 8, but the lockfile needs Node 22 or newer.
+The standalone build does not download release assets. It builds the SPA from the frontend Git ref in `FRONTEND_TAG`: the `staging` branch or a `v<VERSION>` tag. Cutting a frontend release makes that tag available; it does not change the host.
 
 ## 2. Release the backend
 
