@@ -31,7 +31,9 @@ sync_version() {
 
   echo "info: Updating version to ${new_version} in pyproject.toml..."
   # Update version in pyproject.toml using uv
-  uv version "${new_version}"
+  # --no-sync updates pyproject.toml and uv.lock without building the project environment (the CI
+  # runner has no CWB tools, so building cwb-ccc fails).
+  uv version "${new_version}" --no-sync
 
   echo "info: Synchronizing version in ${init_filename}..."
   if [ ! -f "$init_filename" ]; then
