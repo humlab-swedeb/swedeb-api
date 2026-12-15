@@ -7,6 +7,7 @@ This service is responsible for providing metadata information such as:
 - Chamber metadata
 - Office type metadata
 - Sub-office type metadata
+- Data versions and source repositories (from configuration)
 
 All metadata is sourced from the person codecs loaded via CorpusLoader.
 """
@@ -15,6 +16,8 @@ import pandas as pd
 
 from api_swedeb.api.services.corpus_loader import CorpusLoader
 from api_swedeb.core import person_codecs as md
+from api_swedeb.core.configuration import ConfigValue
+from api_swedeb.schemas.metadata_schema import DataVersionInfo
 
 
 class MetadataService:
@@ -85,3 +88,16 @@ class MetadataService:
         """
         df = self.metadata.get_table("sub_office_type")
         return df.reset_index()
+
+    def get_data_version_info(self) -> DataVersionInfo:
+        """Get the corpus and metadata versions and the source repository URLs.
+
+        Returns:
+            DataVersionInfo built from the `provenance.*` and `metadata.version` configuration values
+        """
+        return DataVersionInfo(
+            corpus_version=ConfigValue("provenance.corpus_version").resolve(),
+            metadata_version=ConfigValue("metadata.version").resolve(),
+            records_repository_url=ConfigValue("provenance.records_repository_url").resolve(),
+            persons_repository_url=ConfigValue("provenance.persons_repository_url").resolve(),
+        )

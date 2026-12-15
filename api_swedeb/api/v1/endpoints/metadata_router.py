@@ -11,6 +11,7 @@ from api_swedeb.api.services.search_service import SearchService
 from api_swedeb.schemas.metadata_schema import (
     ChamberItem,
     ChamberList,
+    DataVersionInfo,
     GenderItem,
     GenderList,
     OfficeTypeItem,
@@ -45,6 +46,12 @@ async def get_meta_start_year(loader=Depends(get_corpus_loader)):
 async def get_meta_end_year(loader=Depends(get_corpus_loader)):
     """Get the last year in the corpus"""
     return loader.year_range[1]
+
+
+@router.get("/version", response_model=DataVersionInfo)
+async def get_meta_version(metadata_service: MetadataService = Depends(get_metadata_service)):
+    """Get the corpus and metadata versions and the source repository URLs"""
+    return metadata_service.get_data_version_info()
 
 
 @router.get("/parties", response_model=PartyList)
