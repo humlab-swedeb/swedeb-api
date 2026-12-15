@@ -90,7 +90,6 @@ plugins:
         - pyproject.toml
         - uv.lock
         - api_swedeb/__init__.py
-      message: |
-        chore(release): ${nextRelease.version} [skip ci]
-
-        ${nextRelease.notes}
+      # The notes are in CHANGELOG.md and the GitHub release. Putting them in the commit message
+      # fails with E2BIG on a release that covers many commits (the first one covered ~950).
+      message: "chore(release): ${nextRelease.version} [skip ci]"
