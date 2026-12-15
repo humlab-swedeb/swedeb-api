@@ -79,6 +79,9 @@ plugins:
   # `assets: [{path: "dist/*.whl", label: "Python Package (.whl)"}]`.
   - - "@semantic-release/github"
     - addReleases: bottom
+      # GitHub rejects release bodies over 125000 characters, which the first release (~950
+      # commits) exceeds. The full notes stay in CHANGELOG.md.
+      releaseBodyTemplate: "<%= nextRelease.notes.length > 120000 ? nextRelease.notes.slice(0, 120000) + '\\n\\n... Notes truncated; see CHANGELOG.md.' : nextRelease.notes %>"
       successComment: false
       failTitle: false
 
